@@ -11,6 +11,7 @@ policy, token or local machine path is included here.
 | `soma_s1_fullbody_calibrated.json` | S1 / `myoMimicFullbody-v0`, exact `musclemimic_models==1.0.6` |
 | `soma_s1_legs_calibrated.json` | S1 / `myoLegWalk-v0` source skeleton |
 | `soma_fullbody_ik.json` | IK landmark/objective configuration; not a SOMA asset config |
+| `soma_v03_fullbody_ik.json` | IK landmark and objective configuration for `myo_sim` v0.3 `myofullbody` |
 | `soma_conditioning_dataset.schema.json` | Numeric paired-data metadata schema; not measured training data |
 
 The S1 numeric fits are model-specific approximations. Preserve subject-specific
@@ -40,3 +41,7 @@ original and portable-file hashes. Registered output worsens some held-out
 full-body anchors and retains substantial contact error; select it explicitly
 and retain raw comparisons. These profiles are restricted to their named source
 models and release subjects, not a general personalized-body fit.
+
+## Standalone `myo_sim` v0.3 notes
+
+Standalone `myo_sim` v0.3 composed models use `elbow_flexion_r` and `elbow_flexion_l` joint names, and `Full Body` serves as the world-parented free-joint ancestor of `pelvis`. Therefore, use `soma_v03_fullbody_ik.json` when running inverse-kinematics retargeting against `myo_sim` v0.3 `myofullbody`.

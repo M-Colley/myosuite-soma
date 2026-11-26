@@ -167,11 +167,70 @@ def physical_parameter_digest(model: mujoco.MjModel) -> str:
         "actuator_biasprm",
         "actuator_dynprm",
         "actuator_lengthrange",
+        "actuator_user",
         "tendon_stiffness",
+        "tendon_damping",
+        "tendon_lengthspring",
     ):
-        digest.update(name.encode())
-        digest.update(np.ascontiguousarray(getattr(model, name)).tobytes())
+        if hasattr(model, name):
+            digest.update(name.encode())
+            digest.update(np.ascontiguousarray(getattr(model, name)).tobytes())
     return digest.hexdigest()
+
+
+def _tendon_jacobian_row(
+    model: mujoco.MjModel, data: mujoco.MjData, tendon: int
+) -> np.ndarray:
+    if data.ten_J.ndim == 2:
+        return np.asarray(data.ten_J[tendon], dtype=np.float64).copy()
+    owner = model if hasattr(model, "ten_J_rowadr") else data
+    row = np.zeros(model.nv, dtype=np.float64)
+    start = int(owner.ten_J_rowadr[tendon])
+    count = int(owner.ten_J_rownnz[tendon])
+    row[owner.ten_J_colind[start : start + count]] = data.ten_J[start : start + count]
+    return row
+
+
+def _single_joint_tendon_equalities(
+    model: mujoco.MjModel,
+) -> list[tuple[int, int, float, int, int]]:
+    """Return active mjEQ_TENDON constraints slaving an isolated scalar joint."""
+    scalar = (int(mujoco.mjtJoint.mjJNT_HINGE), int(mujoco.mjtJoint.mjJNT_SLIDE))
+    entries: list[tuple[int, int, float, int, int]] = []
+    seen_joints: set[int] = set()
+    check_data: mujoco.MjData | None = None
+    for eq in range(model.neq):
+        if not model.eq_active0[eq] or int(model.eq_type[eq]) != int(
+            mujoco.mjtEq.mjEQ_TENDON
+        ):
+            continue
+        t1, t2 = int(model.eq_obj1id[eq]), int(model.eq_obj2id[eq])
+        if int(model.tendon_num[t1]) != 1 or int(
+            model.wrap_type[model.tendon_adr[t1]]
+        ) != int(mujoco.mjtWrap.mjWRAP_JOINT):
+            raise ValueError(
+                "Active tendon equality must bind a single-joint helper tendon"
+            )
+        wadr = int(model.tendon_adr[t1])
+        child = int(model.wrap_objid[wadr])
+        coef = float(model.wrap_prm[wadr])
+        if int(model.jnt_type[child]) not in scalar or abs(coef) <= 1e-12:
+            raise ValueError(
+                "Active tendon equality requires a scalar joint with nonzero coefficient"
+            )
+        if child in seen_joints:
+            raise ValueError("Multiple active equalities drive the same joint")
+        if t2 >= 0:
+            if check_data is None:
+                check_data = mujoco.MjData(model)
+                mujoco.mj_kinematics(model, check_data)
+                mujoco.mj_tendon(model, check_data)
+            j_row = _tendon_jacobian_row(model, check_data, t2)
+            if abs(j_row[int(model.jnt_dofadr[child])]) > 1e-12:
+                raise ValueError("Cyclic tendon equality constraint on child joint")
+        seen_joints.add(child)
+        entries.append((eq, child, coef, t1, t2))
+    return entries
 
 
 class JointCouplings:
@@ -192,17 +251,23 @@ class JointCouplings:
         pending = {int(model.eq_obj1id[e]): e for e in active}
         if len(pending) != len(active):
             raise ValueError("Multiple active equalities drive the same joint")
+        self._tendon_equalities = _single_joint_tendon_equalities(model)
+        tendon_children = {child for _, child, _, _, _ in self._tendon_equalities}
+        if tendon_children.intersection(pending):
+            raise ValueError("Multiple active equalities drive the same joint")
+        self._tendon_scratch = mujoco.MjData(model) if self._tendon_equalities else None
         self.order: list[int] = []
         while pending:
             ready = [
                 joint
                 for joint, eq in pending.items()
                 if int(model.eq_obj2id[eq]) not in pending
+                and int(model.eq_obj2id[eq]) not in tendon_children
             ]
             if not ready:
                 raise ValueError("Cyclic joint equality constraints")
             self.order.extend(pending.pop(joint) for joint in ready)
-        dependent = {int(model.eq_obj1id[e]) for e in self.order}
+        dependent = {int(model.eq_obj1id[e]) for e in self.order} | tendon_children
         self.joints = [
             j
             for j in range(model.njnt)
@@ -302,6 +367,22 @@ class JointCouplings:
             pose[child_address] = self.model.qpos0[child_address] + Polynomial(
                 self.model.eq_data[equality, :5]
             )(value)
+        if self._tendon_equalities and self._tendon_scratch is not None:
+            scratch = self._tendon_scratch
+            scratch.qpos[:] = pose
+            mujoco.mj_kinematics(self.model, scratch)
+            mujoco.mj_tendon(self.model, scratch)
+            for eq, child, coef, t1, t2 in self._tendon_equalities:
+                dif = (
+                    float(scratch.ten_length[t2] - self.model.tendon_length0[t2])
+                    if t2 >= 0
+                    else 0.0
+                )
+                target_l1 = float(self.model.tendon_length0[t1]) + float(
+                    Polynomial(self.model.eq_data[eq, :5])(dif)
+                )
+                c_adr = int(self.model.jnt_qposadr[child])
+                pose[c_adr] += (target_l1 - float(scratch.ten_length[t1])) / coef
         return pose
 
 
@@ -338,7 +419,10 @@ class IKConfig:
             not result.landmarks
             or not result.orientation_weights
             or any(
-                not isinstance(w, (float, int)) or not np.isfinite(w) or w < 0
+                isinstance(w, bool)
+                or not isinstance(w, (float, int))
+                or not np.isfinite(w)
+                or w < 0
                 for w in weights
             )
             or not isinstance(result.max_nfev, int)
@@ -393,17 +477,48 @@ class SomaIKRetargeter:
         self.neutral = self.reference[self.domain.address]
         self.data = mujoco.MjData(model)
         self.data.qpos[:] = self.reference
-        mujoco.mj_forward(model, self.data)
+        mujoco.mj_kinematics(model, self.data)
         self.root_id = model.body(profile.root_body).id
+        free_body = self.root_id
+        while (
+            int(model.body_jntnum[free_body]) == 0
+            and int(model.body_parentid[free_body]) > 0
+        ):
+            free_body = int(model.body_parentid[free_body])
         free = [
             j
             for j in range(model.njnt)
-            if model.jnt_bodyid[j] == self.root_id
+            if model.jnt_bodyid[j] == free_body
             and int(model.jnt_type[j]) == int(mujoco.mjtJoint.mjJNT_FREE)
         ]
-        if len(free) != 1 or model.body_parentid[self.root_id] != 0:
+        if (
+            len(free) != 1
+            or int(model.body_jntnum[free_body]) != 1
+            or model.body_parentid[free_body] != 0
+        ):
             raise ValueError("IK root must contain one world-parented free joint")
         self.root_address = int(model.jnt_qposadr[free[0]])
+        free_rot_ref = self.data.xmat[free_body].reshape(3, 3).copy()
+        free_pos_ref = self.data.xpos[free_body].copy()
+        root_rot_ref = self.data.xmat[self.root_id].reshape(3, 3).copy()
+        root_pos_ref = self.data.xpos[self.root_id].copy()
+        self._free_to_root_rot = free_rot_ref.T @ root_rot_ref
+        self._free_to_root_offset = free_rot_ref.T @ (root_pos_ref - free_pos_ref)
+        for guess in config.initial_guesses:
+            if not isinstance(guess, dict):
+                raise ValueError("IK initial_guesses entries must be JSON objects")
+            for name, value in guess.items():
+                if (
+                    isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or not np.isfinite(value)
+                ):
+                    raise ValueError("IK initial guesses must be finite")
+                jid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, name)
+                if jid < 0 or jid not in self.domain.joints:
+                    raise ValueError(
+                        f"IK initial guess must name an independent scalar joint: {name}"
+                    )
         local = retarget_rotations(
             profile, model, self.reference[None], self.names, self.parents
         )
@@ -505,6 +620,8 @@ class SomaIKRetargeter:
             self.profile.scale * (output @ positions[0])
             - root_rotation @ self.profile.root_offset
         )
+        free_rotation = root_rotation @ self._free_to_root_rot.T
+        free_position = root_position - free_rotation @ self._free_to_root_offset
         prior = (
             self.neutral
             if previous is None
@@ -516,17 +633,17 @@ class SomaIKRetargeter:
 
         def pose_at(values: np.ndarray) -> np.ndarray:
             pose = self.reference.copy()
-            pose[self.root_address : self.root_address + 3] = root_position
+            pose[self.root_address : self.root_address + 3] = free_position
             mujoco.mju_mat2Quat(
                 pose[self.root_address + 3 : self.root_address + 7],
-                root_rotation.reshape(-1),
+                free_rotation.reshape(-1),
             )
             pose[self.domain.address] = values
             return self.domain.apply(pose)
 
         def objective(values: np.ndarray) -> np.ndarray:
             self.data.qpos[:] = pose_at(values)
-            mujoco.mj_forward(self.model, self.data)
+            mujoco.mj_kinematics(self.model, self.data)
             orientation = self.data.xmat[self.orientation_ids].reshape(-1, 3, 3)
             angles = Rotation.from_matrix(
                 target_rotation.swapaxes(-1, -2) @ orientation
@@ -634,6 +751,10 @@ def main() -> None:
     model_arg = parser.add_mutually_exclusive_group(required=True)
     model_arg.add_argument("--env")
     model_arg.add_argument("--model", type=Path)
+    model_arg.add_argument(
+        "--myo-sim",
+        help="Standalone myo_sim model name (e.g. myofullbody or myolegs).",
+    )
     parser.add_argument("--profile", required=True, type=Path)
     parser.add_argument("--ik-config", required=True, type=Path)
     parser.add_argument("--recording", required=True, type=Path)
@@ -694,11 +815,24 @@ def main() -> None:
             parser.error(f"--env requires the optional MyoSuite installation: {exc}")
         env = make_env(args.env)
     try:
-        model = (
-            env.unwrapped.model
-            if env
-            else mujoco.MjModel.from_xml_path(str(args.model))
-        )
+        if env:
+            model = env.unwrapped.model
+        elif args.myo_sim:
+            try:
+                import myo_sim
+            except ImportError as exc:
+                parser.error(f"--myo-sim requires the myo-sim package: {exc}")
+            try:
+                model = myo_sim.load_model(args.myo_sim)
+            except Exception as exc:
+                parser.error(f"Could not load myo_sim model {args.myo_sim!r}: {exc}")
+        elif args.model.suffix.lower() == ".mjb":
+            model = mujoco.MjModel.from_binary_path(str(args.model))
+        elif args.model.suffix.lower() == ".zip":
+            with args.model.open("rb") as stream:
+                model = mujoco.MjSpec.from_zip(stream).compile()
+        else:
+            model = mujoco.MjModel.from_xml_path(str(args.model))
         profile = SomaConfig.from_json(args.profile)
         predictor = load_soma_model(
             profile.data_root,

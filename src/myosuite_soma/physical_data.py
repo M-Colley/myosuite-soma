@@ -444,6 +444,8 @@ def attachment_profile(
         or not np.isclose(np.linalg.det(rotation), 1, atol=1e-7)
         or translation.shape != (3,)
         or not np.isfinite(translation).all()
+        or isinstance(scale, (bool, str))
+        or not np.isscalar(scale)
         or not np.isfinite(scale)
         or scale <= 0
     ):
@@ -945,6 +947,13 @@ def dynamometer_observations(
         value = np.asarray(channels[spec["channel"]], dtype=float).copy()
         if value.shape != time.shape or not np.isfinite(value).all():
             raise ValueError(f"Invalid dynamometer channel {label}")
+        if (
+            isinstance(spec["gain"], (bool, str))
+            or isinstance(spec["offset"], (bool, str))
+            or not np.isscalar(spec["gain"])
+            or not np.isscalar(spec["offset"])
+        ):
+            raise ValueError("Dynamometer gains must be finite and nonzero")
         gain, offset = float(spec["gain"]), float(spec["offset"])
         if not np.isfinite(gain) or not np.isfinite(offset) or gain == 0:
             raise ValueError("Dynamometer gains must be finite and nonzero")
@@ -952,6 +961,8 @@ def dynamometer_observations(
             if key == "lowpass_hz" and spec.get("rectify", False):
                 value = np.abs(value)
             if key in spec:
+                if isinstance(spec[key], (bool, str)) or not np.isscalar(spec[key]):
+                    raise ValueError("Filter cutoff must lie below Nyquist")
                 cutoff = float(spec[key])
                 if not np.isfinite(cutoff) or not 0 < cutoff < rate / 2:
                     raise ValueError("Filter cutoff must lie below Nyquist")
@@ -974,6 +985,8 @@ def dynamometer_observations(
         or qvel0.ndim != 1
         or not np.isfinite(qpos0).all()
         or not np.isfinite(qvel0).all()
+        or isinstance(index, bool)
+        or isinstance(dof, bool)
         or not isinstance(index, int)
         or not isinstance(dof, int)
         or not 0 <= index < len(qpos0)
@@ -998,7 +1011,14 @@ def dynamometer_observations(
     values = []
     for name, spec in activations.items():
         if "constant" in spec:
-            value = np.full(len(time), float(spec["constant"]))
+            if isinstance(spec["constant"], (bool, str)) or not np.isscalar(
+                spec["constant"]
+            ):
+                raise ValueError(f"Constant activation for {name} must be numeric")
+            const_val = float(spec["constant"])
+            if not np.isfinite(const_val):
+                raise ValueError(f"Constant activation for {name} must be finite")
+            value = np.full(len(time), const_val)
         else:
             value = convert(spec, f"activation:{name}")
         if spec.get("clip", False):

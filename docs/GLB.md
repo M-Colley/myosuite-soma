@@ -25,10 +25,11 @@ profile, this additionally requires the matching MyoSuite environment and
 myosuite-soma export-glb rigged --config local-soma.json --env myoMimicFullbody-v0 local-assets/anatomy-skin.glb
 ```
 
-To use a standalone MuJoCo model instead of a MyoSuite environment:
+To use a standalone MuJoCo model (`XML`, `MJB`, or `ZIP`) or a registered `myo_sim` model:
 
 ```sh
 myosuite-soma export-glb rigged --config local-soma.json --model source-model.xml local-assets/anatomy-skin.glb
+myosuite-soma export-glb rigged --config local-soma.json --myo-sim myolegs_rigid local-assets/anatomy-skin.glb
 ```
 
 The converter evaluates the SOMA geometry at `model.qpos0`, binds it to the

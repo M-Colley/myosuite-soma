@@ -159,7 +159,21 @@ def _configuration(config: Mapping[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _spatial_tendon_muscle(model: mujoco.MjModel, actuator: int) -> bool:
+    if int(model.actuator_trntype[actuator]) != int(mujoco.mjtTrn.mjTRN_TENDON):
+        return False
+    tendon = int(model.actuator_trnid[actuator, 0])
+    start, count = int(model.tendon_adr[tendon]), int(model.tendon_num[tendon])
+    return not any(
+        int(kind) == int(mujoco.mjtWrap.mjWRAP_JOINT)
+        for kind in model.wrap_type[start : start + count]
+    )
+
+
 def _muscles(model: mujoco.MjModel) -> np.ndarray:
+    from myosuite_soma.physical_model import _reject_installed_compliant_plant
+
+    _reject_installed_compliant_plant(model)
     if model.nmocap:
         raise ValueError("Calibration does not infer missing mocap-body states")
     if int(model.opt.disableflags) & int(mujoco.mjtDisableBit.mjDSBL_ACTUATION):
@@ -177,15 +191,6 @@ def _muscles(model: mujoco.MjModel) -> np.ndarray:
         if int(model.actuator_trntype[actuator]) != int(mujoco.mjtTrn.mjTRN_TENDON):
             raise ValueError(
                 "force_N calibration requires spatial tendon transmissions in metres"
-            )
-        tendon = int(model.actuator_trnid[actuator, 0])
-        start, count = int(model.tendon_adr[tendon]), int(model.tendon_num[tendon])
-        if any(
-            int(kind) == int(mujoco.mjtWrap.mjWRAP_JOINT)
-            for kind in model.wrap_type[start : start + count]
-        ):
-            raise ValueError(
-                "force_N calibration requires spatial rather than fixed-joint tendon paths"
             )
         if (
             int(model.actuator_gaintype[actuator]) != int(mujoco.mjtGain.mjGAIN_MUSCLE)
@@ -233,6 +238,7 @@ def _coordinates(
     joints: np.ndarray,
     *,
     project: bool = False,
+    order: list[int] | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Project scalar equality chains and map independent-joint virtual work."""
     pose = pose.copy()
@@ -240,7 +246,8 @@ def _coordinates(
     for column, joint in enumerate(joints):
         mapping[int(model.jnt_dofadr[joint]), column] = 1
     dependent = set()
-    for equality in _equalities(model):
+    equalities = _equalities(model) if order is None else order
+    for equality in equalities:
         child, parent = int(model.eq_obj1id[equality]), int(model.eq_obj2id[equality])
         dependent.add(child)
         if int(model.jnt_type[child]) not in (
@@ -561,18 +568,121 @@ def _samples(
     )
 
 
+_MJ_MINVAL = 1e-15
+
+
+def _muscle_gain(
+    length: np.ndarray,
+    velocity: np.ndarray,
+    lengthrange: np.ndarray,
+    acc0: np.ndarray,
+    gainprm: np.ndarray,
+) -> np.ndarray:
+    """Vectorized exact match to MuJoCo's mju_muscleGain piecewise curve."""
+    r0 = gainprm[..., 0]
+    r1 = gainprm[..., 1]
+    force = gainprm[..., 2]
+    scale = gainprm[..., 3]
+    lmin = gainprm[..., 4]
+    lmax = gainprm[..., 5]
+    vmax = gainprm[..., 6]
+    fvmax = gainprm[..., 8]
+    force = np.where(force < 0.0, scale / np.maximum(_MJ_MINVAL, acc0), force)
+    l0 = (lengthrange[..., 1] - lengthrange[..., 0]) / np.maximum(_MJ_MINVAL, r1 - r0)
+    norm_l = r0 + (length - lengthrange[..., 0]) / np.maximum(_MJ_MINVAL, l0)
+    norm_v = velocity / np.maximum(_MJ_MINVAL, l0 * vmax)
+    a = 0.5 * (lmin + 1.0)
+    b = 0.5 * (1.0 + lmax)
+    fl = np.zeros_like(norm_l, dtype=np.float64)
+    m1 = (norm_l > lmin) & (norm_l <= a)
+    m2 = (norm_l > a) & (norm_l <= 1.0)
+    m3 = (norm_l > 1.0) & (norm_l <= b)
+    m4 = (norm_l > b) & (norm_l < lmax)
+    fl = np.where(
+        m1, 0.5 * ((norm_l - lmin) / np.maximum(_MJ_MINVAL, a - lmin)) ** 2, fl
+    )
+    fl = np.where(
+        m2, 1.0 - 0.5 * ((1.0 - norm_l) / np.maximum(_MJ_MINVAL, 1.0 - a)) ** 2, fl
+    )
+    fl = np.where(
+        m3, 1.0 - 0.5 * ((norm_l - 1.0) / np.maximum(_MJ_MINVAL, b - 1.0)) ** 2, fl
+    )
+    fl = np.where(
+        m4, 0.5 * ((lmax - norm_l) / np.maximum(_MJ_MINVAL, lmax - b)) ** 2, fl
+    )
+    c = fvmax - 1.0
+    fv = np.zeros_like(norm_v, dtype=np.float64)
+    fv = np.where((norm_v > -1.0) & (norm_v <= 0.0), (norm_v + 1.0) ** 2, fv)
+    fv = np.where(
+        (norm_v > 0.0) & (norm_v <= c),
+        fvmax - ((c - norm_v) ** 2) / np.maximum(_MJ_MINVAL, c),
+        fv,
+    )
+    fv = np.where(norm_v > c, fvmax, fv)
+    return -force * fl * fv
+
+
+def _muscle_bias(
+    length: np.ndarray,
+    lengthrange: np.ndarray,
+    acc0: np.ndarray,
+    biasprm: np.ndarray,
+) -> np.ndarray:
+    """Vectorized exact match to MuJoCo's mju_muscleBias piecewise curve."""
+    r0 = biasprm[..., 0]
+    r1 = biasprm[..., 1]
+    force = biasprm[..., 2]
+    scale = biasprm[..., 3]
+    lmax = biasprm[..., 5]
+    fpmax = biasprm[..., 7]
+    force = np.where(force < 0.0, scale / np.maximum(_MJ_MINVAL, acc0), force)
+    l0 = (lengthrange[..., 1] - lengthrange[..., 0]) / np.maximum(_MJ_MINVAL, r1 - r0)
+    norm_l = r0 + (length - lengthrange[..., 0]) / np.maximum(_MJ_MINVAL, l0)
+    b = 0.5 * (1.0 + lmax)
+    denom = np.maximum(_MJ_MINVAL, b - 1.0)
+    fp = np.zeros_like(norm_l, dtype=np.float64)
+    fp = np.where(
+        (norm_l > 1.0) & (norm_l <= b),
+        0.5 * fpmax * ((norm_l - 1.0) / denom) ** 2,
+        fp,
+    )
+    fp = np.where(norm_l > b, fpmax * (0.5 + (norm_l - b) / denom), fp)
+    return -force * fp
+
+
+def _actuator_forces(
+    model: mujoco.MjModel,
+    actuator_ids: np.ndarray,
+    lengths: np.ndarray,
+    velocities: np.ndarray,
+    activation: np.ndarray,
+) -> np.ndarray:
+    lr = model.actuator_lengthrange[actuator_ids]
+    acc0 = model.actuator_acc0[actuator_ids]
+    gain = _muscle_gain(
+        lengths, velocities, lr, acc0, model.actuator_gainprm[actuator_ids, :9]
+    )
+    bias = _muscle_bias(lengths, lr, acc0, model.actuator_biasprm[actuator_ids, :9])
+    forces = gain * activation + bias
+    limited = model.actuator_forcelimited[actuator_ids].astype(bool)
+    if np.any(limited):
+        lo = model.actuator_forcerange[actuator_ids, 0]
+        hi = model.actuator_forcerange[actuator_ids, 1]
+        forces[:, limited] = np.clip(forces[:, limited], lo[limited], hi[limited])
+    return forces
+
+
 def _dense_moment(model: mujoco.MjModel, data: mujoco.MjData) -> np.ndarray:
     if data.actuator_moment.ndim == 2:
         return np.asarray(data.actuator_moment).copy()
-    result = np.zeros((model.nu, model.nv))
-    for actuator in range(model.nu):
-        start, count = (
-            int(data.moment_rowadr[actuator]),
-            int(data.moment_rownnz[actuator]),
-        )
-        result[actuator, data.moment_colind[start : start + count]] = (
-            data.actuator_moment[start : start + count]
-        )
+    result = np.empty((model.nu, model.nv), dtype=np.float64)
+    mujoco.mju_sparse2dense(
+        result,
+        data.actuator_moment,
+        data.moment_rownnz,
+        data.moment_rowadr,
+        data.moment_colind,
+    )
     return result
 
 
@@ -585,16 +695,16 @@ def _prepare(model: mujoco.MjModel, samples: _Samples) -> _Prepared:
     lengths, velocities = np.empty((count, muscles)), np.empty((count, muscles))
     moments, passive = np.empty((count, muscles, dofs)), np.empty((count, dofs))
     data = mujoco.MjData(model)
+    order = _equalities(model)
+    act_adrs = model.actuator_actadr[samples.actuator_ids]
     for frame, pose in enumerate(samples.qpos):
         mujoco.mj_resetData(model, data)
         data.time = samples.time[frame]
         data.qpos[:] = pose
         data.qvel[:] = samples.qvel[frame]
-        data.act[model.actuator_actadr[samples.actuator_ids]] = samples.activation[
-            frame
-        ]
+        data.act[act_adrs] = samples.activation[frame]
         mujoco.mj_forward(model, data)
-        _, mapping = _coordinates(model, pose, samples.joint_ids)
+        _, mapping = _coordinates(model, pose, samples.joint_ids, order=order)
         lengths[frame] = data.actuator_length[samples.actuator_ids]
         velocities[frame] = data.actuator_velocity[samples.actuator_ids]
         moments[frame] = _dense_moment(model, data)[samples.actuator_ids] @ mapping
@@ -606,28 +716,13 @@ def _predict(
     model: mujoco.MjModel, prepared: _Prepared, target_type: str
 ) -> np.ndarray:
     samples = prepared.samples
-    forces = np.empty_like(prepared.lengths)
-    for column, actuator in enumerate(samples.actuator_ids):
-        for frame in range(len(samples.time)):
-            gain = mujoco.mju_muscleGain(
-                prepared.lengths[frame, column],
-                prepared.velocities[frame, column],
-                model.actuator_lengthrange[actuator],
-                model.actuator_acc0[actuator],
-                model.actuator_gainprm[actuator, :9],
-            )
-            bias = mujoco.mju_muscleBias(
-                prepared.lengths[frame, column],
-                model.actuator_lengthrange[actuator],
-                model.actuator_acc0[actuator],
-                model.actuator_biasprm[actuator, :9],
-            )
-            # mj_forward evaluates the supplied activation state directly;
-            # actrange limits integration, not this instantaneous observation.
-            force = gain * samples.activation[frame, column] + bias
-            if model.actuator_forcelimited[actuator]:
-                force = np.clip(force, *model.actuator_forcerange[actuator])
-            forces[frame, column] = force
+    forces = _actuator_forces(
+        model,
+        samples.actuator_ids,
+        prepared.lengths,
+        prepared.velocities,
+        samples.activation,
+    )
     result = np.einsum("ta,tad->td", forces, prepared.moments)
     if target_type == "net":
         result += prepared.passive
@@ -637,6 +732,8 @@ def _predict(
 
 
 def _freeze_auto_force(model: mujoco.MjModel) -> None:
+    from myosuite_soma.physical_model import _dgf_kind
+
     for actuator in _muscles(model):
         for parameters in (model.actuator_gainprm, model.actuator_biasprm):
             if parameters[actuator, 2] < 0:
@@ -644,6 +741,10 @@ def _freeze_auto_force(model: mujoco.MjModel) -> None:
                 if not np.isfinite(value) or value <= 0:
                     raise ValueError("Automatic native muscle strength is undefined")
                 parameters[actuator, 2] = value
+        if _dgf_kind(model, int(actuator)):
+            model.actuator_user[int(actuator), 1] = float(
+                model.actuator_gainprm[int(actuator), 2]
+            )
 
 
 def _metrics(samples: _Samples, predicted: np.ndarray) -> dict[str, Any]:
@@ -680,17 +781,26 @@ def _native_lengths(model: mujoco.MjModel, actuator: int) -> dict[str, Any]:
         raise ValueError(
             "Muscle operating ranges imply invalid effective fibre/tendon lengths"
         )
-    return {
-        "effective_optimal_length_m": float(l0),
-        "effective_inelastic_tendon_length_m": float(lt),
-        "anatomical_length_interpretation_valid": bool(lt >= -1e-9),
+    spatial = _spatial_tendon_muscle(model, actuator)
+    result: dict[str, Any] = {
+        "units": "m" if spatial else "native_transmission_units",
+        "anatomical_length_interpretation_valid": bool(spatial and lt >= -1e-9),
         "scope": "Effective constants of the native force-length fit, not independently measured tissue lengths",
     }
+    if spatial:
+        result["effective_optimal_length_m"] = float(l0)
+        result["effective_inelastic_tendon_length_m"] = float(lt)
+    else:
+        result["effective_optimal_length"] = float(l0)
+        result["effective_inelastic_tendon_length"] = float(lt)
+    return result
 
 
 def _physical_checks(
     model: mujoco.MjModel, samples: _Samples, config: dict[str, Any]
 ) -> dict[str, Any]:
+    from myosuite_soma.physical_model import _project_posture_equalities
+
     if (
         not np.isfinite(model.body_mass).all()
         or np.any(model.body_mass < 0)
@@ -709,6 +819,26 @@ def _physical_checks(
     curves = {}
     data = mujoco.MjData(model)
     native_ids = _muscles(model)
+    order = _equalities(model)
+    lr = model.actuator_lengthrange[native_ids]
+    acc0 = model.actuator_acc0[native_ids]
+    gainprm = model.actuator_gainprm[native_ids, :9]
+    biasprm = model.actuator_biasprm[native_ids, :9]
+    minimum = np.where(
+        model.actuator_actlimited[native_ids],
+        model.actuator_actrange[native_ids, 0],
+        0.0,
+    )
+    maximum = np.where(
+        model.actuator_actlimited[native_ids],
+        model.actuator_actrange[native_ids, 1],
+        1.0,
+    )
+    minimum, maximum = np.maximum(minimum, 0.0), np.minimum(maximum, 1.0)
+    limited = model.actuator_forcelimited[native_ids].astype(bool)
+    force_lo = model.actuator_forcerange[native_ids, 0]
+    force_hi = model.actuator_forcerange[native_ids, 1]
+    zeros_vel = np.zeros(len(native_ids), dtype=np.float64)
     for column, (name, joint) in enumerate(zip(samples.dof_names, samples.joint_ids)):
         address = int(model.jnt_qposadr[joint])
         limits = (
@@ -723,50 +853,29 @@ def _physical_checks(
         for angle in angles:
             pose = model.qpos0.copy()
             pose[address] = angle
-            pose, mapping = _coordinates(model, pose, samples.joint_ids, project=True)
+            pose, mapping = _coordinates(
+                model, pose, samples.joint_ids, project=True, order=order
+            )
+            pose = _project_posture_equalities(model, data, pose)
             mujoco.mj_resetData(model, data)
             data.qpos[:] = pose
             mujoco.mj_forward(model, data)
-            moments = (_dense_moment(model, data) @ mapping)[:, column]
-            gain = np.array(
-                [
-                    mujoco.mju_muscleGain(
-                        data.actuator_length[a],
-                        0.0,
-                        model.actuator_lengthrange[a],
-                        model.actuator_acc0[a],
-                        model.actuator_gainprm[a, :9],
-                    )
-                    for a in native_ids
-                ]
-            )
-            bias = np.array(
-                [
-                    mujoco.mju_muscleBias(
-                        data.actuator_length[a],
-                        model.actuator_lengthrange[a],
-                        model.actuator_acc0[a],
-                        model.actuator_biasprm[a, :9],
-                    )
-                    for a in native_ids
-                ]
-            )
-            minimum = np.where(
-                model.actuator_actlimited, model.actuator_actrange[:, 0], 0.0
-            )
-            maximum = np.where(
-                model.actuator_actlimited, model.actuator_actrange[:, 1], 1.0
-            )
-            minimum, maximum = np.maximum(minimum, 0.0), np.minimum(maximum, 1.0)
+            moments = (_dense_moment(model, data)[native_ids] @ mapping)[:, column]
+            lengths = data.actuator_length[native_ids]
+            gain = _muscle_gain(lengths, zeros_vel, lr, acc0, gainprm)
+            bias = _muscle_bias(lengths, lr, acc0, biasprm)
             zero, one = bias + gain * minimum, bias + gain * maximum
             passive_force = bias.copy()
-            for a in native_ids:
-                if model.actuator_forcelimited[a]:
-                    passive_force[a] = np.clip(
-                        passive_force[a], *model.actuator_forcerange[a]
-                    )
-                    zero[a] = np.clip(zero[a], *model.actuator_forcerange[a])
-                    one[a] = np.clip(one[a], *model.actuator_forcerange[a])
+            if np.any(limited):
+                passive_force[limited] = np.clip(
+                    passive_force[limited], force_lo[limited], force_hi[limited]
+                )
+                zero[limited] = np.clip(
+                    zero[limited], force_lo[limited], force_hi[limited]
+                )
+                one[limited] = np.clip(
+                    one[limited], force_lo[limited], force_hi[limited]
+                )
             additional = (
                 float(data.qfrc_passive @ mapping[:, column])
                 if config["target_type"] == "net"
@@ -918,6 +1027,10 @@ def fit_physical_model(
         ):
             raise ValueError(f"Unknown muscle or parameter bounds for {name}")
         actuator = model.actuator(name).id
+        if not _spatial_tendon_muscle(model, actuator):
+            raise ValueError(
+                "force_N calibration requires spatial rather than fixed-joint tendon paths"
+            )
         extrema = {}
         for key, interval in bounds.items():
             pair = _array(interval, f"{name}.{key}", (2,))
@@ -972,6 +1085,34 @@ def fit_physical_model(
     if not np.isfinite(weight).all() or np.any(weight <= 0):
         raise ValueError("dof_weights must be finite and positive")
     train = samples.train
+    sqrt_weight = np.sqrt(weight)
+    fitted_act_set = {p[0] for p in parameters}
+    col_by_act = {int(a): idx for idx, a in enumerate(samples.actuator_ids)}
+    fitted_cols = np.asarray(sorted(col_by_act[a] for a in fitted_act_set), dtype=int)
+    fitted_acts = samples.actuator_ids[fitted_cols]
+    fixed_mask = np.ones(len(samples.actuator_ids), dtype=bool)
+    fixed_mask[fitted_cols] = False
+    fixed_cols = np.flatnonzero(fixed_mask)
+    train_lengths_fit = prepared.lengths[train][:, fitted_cols]
+    train_vels_fit = prepared.velocities[train][:, fitted_cols]
+    train_acts_fit = samples.activation[train][:, fitted_cols]
+    train_moments_fit = prepared.moments[train][:, fitted_cols, :]
+    fixed_train_torque = np.zeros(
+        (int(train.sum()), len(samples.dof_names)), dtype=np.float64
+    )
+    if len(fixed_cols):
+        fixed_forces = _actuator_forces(
+            variant,
+            samples.actuator_ids[fixed_cols],
+            prepared.lengths[train][:, fixed_cols],
+            prepared.velocities[train][:, fixed_cols],
+            samples.activation[train][:, fixed_cols],
+        )
+        fixed_train_torque += np.einsum(
+            "ta,tad->td", fixed_forces, prepared.moments[train][:, fixed_cols, :]
+        )
+    if config["target_type"] == "net":
+        fixed_train_torque += prepared.passive[train]
 
     def assign(values):
         for (actuator, slot), value in zip(parameters, values):
@@ -980,10 +1121,19 @@ def fit_physical_model(
 
     def residual(values, regularized=True):
         assign(values)
-        error = (
-            _predict(variant, prepared, config["target_type"])[train]
-            - samples.torque[train]
-        ) * np.sqrt(weight)
+        fit_forces = _actuator_forces(
+            variant,
+            fitted_acts,
+            train_lengths_fit,
+            train_vels_fit,
+            train_acts_fit,
+        )
+        pred_train = fixed_train_torque + np.einsum(
+            "ta,tad->td", fit_forces, train_moments_fit
+        )
+        if not np.isfinite(pred_train).all():
+            raise ValueError("Native muscle prediction produced nonfinite torques")
+        error = (pred_train - samples.torque[train]) * sqrt_weight
         if regularized and config["regularization"]:
             return np.r_[
                 error.ravel(),
@@ -1002,6 +1152,10 @@ def fit_physical_model(
         gtol=1e-10,
     )
     assign(result.x)
+    from myosuite_soma.physical_model import _sync_dgf_user_record
+
+    for actuator in samples.actuator_ids:
+        _sync_dgf_user_record(model, variant, int(actuator))
     predicted = _predict(variant, prepared, config["target_type"])
     # Numerical sensitivities exclude the regularization rows, which otherwise
     # falsely make underdetermined physical parameters look identifiable.

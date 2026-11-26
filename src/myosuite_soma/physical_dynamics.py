@@ -26,13 +26,25 @@ from myosuite_soma.physical_calibration import (
 )
 from myosuite_soma.physical_model import physical_digest
 from myosuite_soma.soma import _source_poses, model_digest
+from myosuite_soma.soma_retarget import (
+    _single_joint_tendon_equalities,
+    _tendon_jacobian_row,
+)
 
 
-def _coordinates_and_units(model, pose):
-    _coordinates(model, pose, np.array([], int))
+def _coordinates_and_units(
+    model,
+    pose,
+    *,
+    data=None,
+    order=None,
+    tendon_eqs=(),
+):
+    joint_order = _equalities(model) if order is None else order
+    _coordinates(model, pose, np.array([], int), order=joint_order)
     projection = np.eye(model.nv)
     dependent = set()
-    for equality in _equalities(model):
+    for equality in joint_order:
         child, parent = int(model.eq_obj1id[equality]), int(model.eq_obj2id[equality])
         dependent.add(child)
         if parent < 0:
@@ -47,6 +59,36 @@ def _coordinates_and_units(model, pose):
             )
             row = derivative * projection[int(model.jnt_dofadr[parent])]
         projection[int(model.jnt_dofadr[child])] = row
+    if tendon_eqs:
+        scratch = data
+        if scratch is None:
+            scratch = mujoco.MjData(model)
+            scratch.qpos[:] = pose
+            mujoco.mj_kinematics(model, scratch)
+            mujoco.mj_tendon(model, scratch)
+        for equality, child, coef, t1, t2 in tendon_eqs:
+            dependent.add(child)
+            dif = (
+                float(scratch.ten_length[t2] - model.tendon_length0[t2])
+                if t2 >= 0
+                else 0.0
+            )
+            expected_l1 = float(model.tendon_length0[t1]) + float(
+                np.polynomial.polynomial.polyval(dif, model.eq_data[equality, :5])
+            )
+            if not np.isclose(scratch.ten_length[t1], expected_l1, rtol=0, atol=1e-5):
+                raise ValueError("Observation poses violate native tendon equalities")
+            if t2 < 0:
+                row = np.zeros(model.nv)
+            else:
+                derivative = float(
+                    np.polynomial.polynomial.polyval(
+                        dif, np.arange(1, 5) * model.eq_data[equality, 1:5]
+                    )
+                )
+                j2 = _tendon_jacobian_row(model, scratch, t2)
+                row = (derivative / coef) * (j2 @ projection)
+            projection[int(model.jnt_dofadr[child])] = row
     labels, units, free = [None] * model.nv, [None] * model.nv, {}
     independent = []
     for joint in range(model.njnt):
@@ -146,12 +188,19 @@ def validate_inverse_dynamics(
             "Inverse dynamics requires valid segment masses and physical principal inertias"
         )
     for equality in range(model.neq):
-        if model.eq_active0[equality] and int(model.eq_type[equality]) != int(
-            mujoco.mjtEq.mjEQ_JOINT
+        if model.eq_active0[equality] and int(model.eq_type[equality]) not in (
+            int(mujoco.mjtEq.mjEQ_JOINT),
+            int(mujoco.mjtEq.mjEQ_TENDON),
         ):
             raise ValueError(
-                "Inverse dynamics currently supports only scalar polynomial joint equalities"
+                "Inverse dynamics currently supports only scalar polynomial joint and single-joint tendon equalities"
             )
+    joint_order = _equalities(model)
+    tendon_eqs = _single_joint_tendon_equalities(model)
+    if {int(model.eq_obj1id[e]) for e in joint_order}.intersection(
+        child for _, child, _, _, _ in tendon_eqs
+    ):
+        raise ValueError("Multiple active equalities drive one joint")
     provenance = observations.get("provenance")
     if (
         not isinstance(provenance, dict)
@@ -284,8 +333,18 @@ def validate_inverse_dynamics(
     required, projected, external_generalized, actuator_moments = [], [], [], []
     native_contacts = []
     for frame, pose in enumerate(qpos):
+        data.qpos[:] = pose
+        data.qvel[:] = qvel[frame]
+        mujoco.mj_fwdPosition(model, data)
+        mujoco.mj_fwdVelocity(model, data)
         projection, labels, units, free, independent, dependent = (
-            _coordinates_and_units(model, pose)
+            _coordinates_and_units(
+                model,
+                pose,
+                data=data,
+                order=joint_order,
+                tendon_eqs=tendon_eqs,
+            )
         )
         if reference is not None and any(
             model.joint(name).id in dependent for name in dof_names
@@ -293,10 +352,6 @@ def validate_inverse_dynamics(
             raise ValueError(
                 "Reference forces must select independent joints after equality projection"
             )
-        data.qpos[:] = pose
-        data.qvel[:] = qvel[frame]
-        mujoco.mj_fwdPosition(model, data)
-        mujoco.mj_fwdVelocity(model, data)
         applied = np.zeros(model.nv)
         for body, point, force, torque in loads:
             mujoco.mj_applyFT(

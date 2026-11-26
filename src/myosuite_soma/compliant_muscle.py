@@ -160,13 +160,19 @@ class CompliantMuscle:
             return self._balance(length, mtu_length, activation, previous, dt)
 
         candidate = float(np.clip(previous, self.lower, upper))
-        if abs(balance(candidate)) <= 1e-10 * self.parameters.force_N:
+        tol = 1e-10 * self.parameters.force_N
+        if abs(balance(candidate)) <= tol:
             length = candidate
         else:
             low, high = balance(self.lower), balance(upper)
-            if low * high > 0:
+            if abs(low) <= tol:
+                length = self.lower
+            elif abs(high) <= tol:
+                length = upper
+            elif low * high > 0 or self.lower == upper:
                 raise ValueError("No fibre-force equilibrium within configured bounds")
-            length = brentq(balance, self.lower, upper, xtol=1e-13)
+            else:
+                length = brentq(balance, self.lower, upper, xtol=1e-13)
         cosine, tendon_length, strain = self.geometry(length, mtu_length)
         if tendon_length < -1e-12:
             raise ValueError("Fibre equilibrium would give a negative tendon length")
@@ -202,10 +208,8 @@ def transmission_force(model, data, actuator: int, force: float) -> np.ndarray:
         return moment[actuator] * force
     start, size = int(data.moment_rowadr[actuator]), int(data.moment_rownnz[actuator])
     result = np.zeros(model.nv)
-    np.add.at(
-        result,
-        data.moment_colind[start : start + size],
-        moment[start : start + size] * force,
+    result[data.moment_colind[start : start + size]] = (
+        moment[start : start + size] * force
     )
     return result
 
@@ -222,8 +226,11 @@ class CompliantMuscleSystem:
     """
 
     def __init__(self, source: mujoco.MjModel, config: dict, *, allow_synthetic=False):
+        from myosuite_soma.physical_model import _reject_installed_compliant_plant
+
         if not isinstance(allow_synthetic, bool):
             raise ValueError("allow_synthetic must be an explicit boolean")
+        _reject_installed_compliant_plant(source)
         if not isinstance(config, dict) or set(config) - {
             "version",
             "provenance",

@@ -22,6 +22,7 @@ from myosuite_soma.physical_calibration import (
     CalibrationResult,
     _array,
     _coordinates,
+    _equalities,
     _integer,
     _names,
 )
@@ -143,8 +144,9 @@ def _observations(
     for recording in np.unique(recordings):
         if np.any(np.diff(times[recordings == recording]) <= 0):
             raise ValueError("MTU observation time must increase within each recording")
+    order = _equalities(model)
     for pose in qpos:
-        _coordinates(model, pose, np.array([], int))
+        _coordinates(model, pose, np.array([], int), order=order)
     return qpos, names, indices, lengths, recordings, provenance
 
 
@@ -262,31 +264,41 @@ def fit_path_lengths(
         raise ValueError(
             "MTU calibration needs 1..max_parameter_count non-fixed site coordinates"
         )
+    if mujoco.mj_version() < 3017000 and hasattr(trial, "site_sameframe"):
+        trial.site_sameframe[:] = 0
     data = mujoco.MjData(trial)
+    train_poses = poses[train]
 
-    def prediction(values=None):
+    def _eval_lengths(pose_subset: np.ndarray) -> np.ndarray:
+        out = np.empty((len(pose_subset), len(actuator_ids)), dtype=np.float64)
+        for frame, pose in enumerate(pose_subset):
+            data.qpos[:] = pose
+            mujoco.mj_kinematics(trial, data)
+            mujoco.mj_comPos(trial, data)
+            mujoco.mj_tendon(trial, data)
+            mujoco.mj_transmission(trial, data)
+            out[frame] = data.actuator_length[actuator_ids]
+        if not np.isfinite(out).all() or np.any(out <= 0):
+            raise ValueError(
+                "Candidate native paths produced nonfinite or nonpositive MTU lengths"
+            )
+        return out
+
+    def prediction(values=None, *, train_only: bool = False):
         if values is not None:
             for (site, axis), value in zip(variables, values):
                 trial.site_pos[site, axis] = value
             for site, axis, value in fixed:
                 trial.site_pos[site, axis] = value
-        result = np.empty_like(target)
-        for frame, pose in enumerate(poses):
-            data.qpos[:] = pose
-            mujoco.mj_fwdPosition(trial, data)
-            result[frame] = data.actuator_length[actuator_ids]
-        if not np.isfinite(result).all() or np.any(result <= 0):
-            raise ValueError(
-                "Candidate native paths produced nonfinite or nonpositive MTU lengths"
-            )
-        return result
+        return _eval_lengths(train_poses if train_only else poses)
 
     baseline = prediction()
     initial = np.asarray(initial)
     widths = np.asarray(high) - np.asarray(low)
+    train_target = target[train]
 
     def residual(values, regularized=True):
-        error = (prediction(values)[train] - target[train]).ravel()
+        error = (prediction(values, train_only=True) - train_target).ravel()
         if regularized and regularization:
             return np.r_[error, np.sqrt(regularization) * (values - initial)]
         return error

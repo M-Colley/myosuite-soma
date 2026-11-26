@@ -49,9 +49,28 @@ def _model(args):
                             continue
                         source, model = candidate, snapshot
                         break
+        elif getattr(args, "myo_sim", None):
+            try:
+                import myo_sim
+            except ImportError as exc:
+                raise ImportError(
+                    "--myo-sim requires the myo-sim package; --model accepts XML/MJB directly"
+                ) from exc
+            kwargs = (
+                {"postures": True}
+                if hasattr(myo_sim, "list_postures")
+                and myo_sim.list_postures(args.myo_sim)
+                else None
+            )
+            source = myo_sim.load_spec(args.myo_sim, build_kwargs=kwargs)
+            model = source.compile()
         elif args.model.suffix.lower() == ".mjb":
             model = mujoco.MjModel.from_binary_path(str(args.model.resolve()))
             source = model
+        elif args.model.suffix.lower() == ".zip":
+            with args.model.resolve().open("rb") as stream:
+                source = mujoco.MjSpec.from_zip(stream)
+            model = source.compile()
         else:
             source = mujoco.MjSpec.from_file(str(args.model.resolve()))
             model = source.compile()
@@ -63,8 +82,12 @@ def _model(args):
 
 def _native_source(parser):
     source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("--model", type=Path, help="Local MuJoCo XML or MJB")
+    source.add_argument("--model", type=Path, help="Local MuJoCo XML, ZIP or MJB")
     source.add_argument("--env", help="Optional installed MyoSuite environment")
+    source.add_argument(
+        "--myo-sim",
+        help="Standalone myo_sim model name (e.g. myofullbody or myolegs)",
+    )
 
 
 def _numeric(path, allowed):

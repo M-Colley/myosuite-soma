@@ -659,7 +659,7 @@ def _reference(config: SomaConfig, model: mujoco.MjModel) -> mujoco.MjData:
         raise ValueError(f"rest_qpos must have shape ({model.nq},)")
     _source_poses(model, np.asarray(rest)[None], "rest_qpos")
     reference.qpos[:] = rest
-    mujoco.mj_forward(model, reference)
+    mujoco.mj_kinematics(model, reference)
     return reference
 
 
@@ -716,15 +716,21 @@ def retarget_rotations(
         bindings.append(
             (names.index(name), body, parent, rest, basis, spec.rest_rotation)
         )
+    joint_indices = [b[0] for b in bindings]
+    body_ids = [b[1] for b in bindings]
+    parent_ids = [b[2] for b in bindings]
+    bases = np.stack([b[4] for b in bindings])
+    rights = np.stack([b[3].T @ b[4].T @ b[5] for b in bindings])
     scratch = mujoco.MjData(model)
+    body_mats = np.empty((len(poses), len(bindings), 3, 3), dtype=np.float64)
+    parent_mats = np.empty((len(poses), len(bindings), 3, 3), dtype=np.float64)
     for frame, pose in enumerate(poses):
         scratch.qpos[:] = pose
-        mujoco.mj_forward(model, scratch)
-        for joint, body, parent, rest, basis, target_rest in bindings:
-            relative = scratch.xmat[parent].reshape(3, 3).T @ scratch.xmat[
-                body
-            ].reshape(3, 3)
-            rotations[frame, joint] = basis @ relative @ rest.T @ basis.T @ target_rest
+        mujoco.mj_kinematics(model, scratch)
+        body_mats[frame] = scratch.xmat[body_ids].reshape(-1, 3, 3)
+        parent_mats[frame] = scratch.xmat[parent_ids].reshape(-1, 3, 3)
+    relatives = parent_mats.swapaxes(-1, -2) @ body_mats
+    rotations[:, joint_indices] = bases[None] @ relatives @ rights[None]
     return rotations
 
 
@@ -939,7 +945,7 @@ def _generate_animation(
         scratch = mujoco.MjData(model)
         for frame, pose in enumerate(poses):
             scratch.qpos[:] = pose
-            mujoco.mj_forward(model, scratch)
+            mujoco.mj_kinematics(model, scratch)
             placement[frame] += (
                 scratch.xpos[root_id]
                 - reference.xpos[root_id]

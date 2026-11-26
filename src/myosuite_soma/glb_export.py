@@ -233,8 +233,14 @@ def main(argv: list[str] | None = None) -> None:
     rigged = commands.add_parser("rigged", help="Export a MyoSuite-compatible skin")
     rigged.add_argument("--config", type=Path, required=True)
     source = rigged.add_mutually_exclusive_group(required=True)
-    source.add_argument("--model", type=Path, help="Native MuJoCo XML model")
+    source.add_argument(
+        "--model", type=Path, help="Native MuJoCo XML, ZIP or MJB model"
+    )
     source.add_argument("--env", help="Optional installed MyoSuite environment")
+    source.add_argument(
+        "--myo-sim",
+        help="Standalone myo_sim model name (e.g. myofullbody or myolegs)",
+    )
     rigged.add_argument("output", type=Path)
     rigged.add_argument("--include-muscles", action="store_true")
     rigged.add_argument("--joint-map", type=Path, help="JSON SOMA-joint to body names")
@@ -263,10 +269,23 @@ def main(argv: list[str] | None = None) -> None:
                 from myosuite import make_env
             except ImportError as exc:
                 raise ImportError(
-                    "--env requires optional MyoSuite; --model accepts XML directly"
+                    "--env requires optional MyoSuite; --model accepts XML/MJB directly"
                 ) from exc
             env = make_env(args.env)
             model = env.unwrapped.model
+        elif args.myo_sim is not None:
+            try:
+                import myo_sim
+            except ImportError as exc:
+                raise ImportError(
+                    "--myo-sim requires the myo-sim package; --model accepts XML/MJB directly"
+                ) from exc
+            model = myo_sim.load_model(args.myo_sim)
+        elif args.model.suffix.lower() == ".mjb":
+            model = mujoco.MjModel.from_binary_path(str(args.model.resolve()))
+        elif args.model.suffix.lower() == ".zip":
+            with args.model.resolve().open("rb") as stream:
+                model = mujoco.MjSpec.from_zip(stream).compile()
         else:
             model = mujoco.MjModel.from_xml_path(str(args.model.resolve()))
         print(

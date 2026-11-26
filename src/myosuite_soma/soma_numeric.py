@@ -53,7 +53,7 @@ def inspect_numeric_archive(
                     version = np.lib.format.read_magic(stream)
                     if version == (1, 0):
                         shape, _, dtype = np.lib.format.read_array_header_1_0(stream)
-                    elif version == (2, 0):
+                    elif version in ((2, 0), (3, 0)):
                         shape, _, dtype = np.lib.format.read_array_header_2_0(stream)
                     else:
                         raise ValueError("Unsupported NPY numeric archive version")

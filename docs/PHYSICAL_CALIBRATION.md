@@ -88,10 +88,7 @@ The builder recomputes transmission lengths after path edits.
 myosuite-soma physical build --model source.xml --profile local-assets/architecture-profile.json --output local-assets/physical-model
 ```
 
-`--env` can replace `--model` when MyoSuite is installed. Model output is a fresh
-directory containing a self-contained native `model.mjb`, a report and, when an
-editable source spec is available, MJCF/assets for that spec. MJB files are tied
-to the MuJoCo version that produced them. Existing output is never overwritten.
+`--env` can replace `--model` when MyoSuite is installed, and `--myo-sim` loads a registered `myo_sim` model directly. Model output is a fresh directory containing a self-contained native `model.mjb`, a report, and MJCF plus ZIP assets whenever an editable source spec is available. Furthermore, MJB files match the MuJoCo version that produced them, and existing output is never overwritten.
 
 When `--env` exposes an editable MuJoCo spec, the CLI copies live parameter
 edits into a private spec and recompiles a **canonical baseline snapshot**.
@@ -141,11 +138,7 @@ does not turn a per-frame rendered surface into a soft-tissue contact solver.
 
 ## Torque observation contract
 
-The fitter needs synchronized native `time`, `qpos`, `qvel`, named activation
-columns, selected named hinge-joint torque columns and `recording_ids`. Every
-actuator must currently be a supported native muscle with a spatial tendon and
-one activation state; models mixing muscles with motors/general actuators are
-rejected. Whole recordings must remain in one split. CSV columns have this form:
+The fitter needs synchronized native `time`, `qpos`, `qvel`, named activation columns, selected named hinge-joint torque columns, and `recording_ids`. Every actuator must be a supported native muscle with a spatial or fixed-joint tendon and one activation state, and direct `force_N` fitting requires a spatial tendon. Models mixing muscles with motors or non-muscle general actuators are rejected. Whole recordings must remain in one split. CSV columns have this form:
 
 ```text
 time,recording_id,split,qpos:0,qvel:0,activation:CALF,torque:ANKLE
@@ -442,12 +435,7 @@ basis; their reported units remain N and Nm separately. These residuals can
 reflect motion differentiation, load registration, missing forces or inaccurate
 mass properties, rather than only the muscle model.
 
-Active scalar polynomial joint equalities use virtual-work projection; other
-active equality types are rejected. Source positions must satisfy the scalar
-coupling within `1e-5` in native coordinate units. Velocity and acceleration
-must also satisfy its first and second derivatives. Default absolute tolerances
-are `1e-3` rad/s or m/s and `1e-2` rad/s² or m/s², respectively. Explicit finite,
-nonnegative overrides belong in observation metadata:
+Active scalar polynomial joint equalities and single-joint-slaved tendon equalities use virtual-work projection, and unsupported active equality types are rejected. Source positions must satisfy the scalar coupling within `1e-5` in native coordinate units. Velocity and acceleration must also satisfy its first and second derivatives. Default absolute tolerances are `1e-3` rad/s or m/s and `1e-2` rad/s² or m/s², respectively. Explicit finite, nonnegative overrides belong in observation metadata:
 
 ```json
 {

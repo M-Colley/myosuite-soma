@@ -40,9 +40,45 @@ class SOMAPrediction:
 
 
 def _read_obj(path: Path, name: str, kind: str) -> MeshSpec:
-    vertices, faces = [], []
-    with path.open(encoding="utf-8") as source:
-        for line in source:
+    text = path.read_text(encoding="utf-8")
+    v_chunks: list[str] = []
+    f_chunks: list[str] = []
+    fallback = False
+    v_count = 0
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        if not stripped or stripped[0] == "#":
+            continue
+        if stripped.startswith("v "):
+            parts = stripped.split()
+            if len(parts) < 4:
+                fallback = True
+                break
+            v_chunks.append(f"{parts[1]} {parts[2]} {parts[3]}")
+            v_count += 1
+        elif stripped.startswith("f "):
+            parts = stripped[2:].split()
+            if len(parts) < 3:
+                raise ValueError(f"Invalid OBJ face in {path}")
+            if len(parts) == 3 and "-" not in stripped:
+                i0 = parts[0].partition("/")[0]
+                i1 = parts[1].partition("/")[0]
+                i2 = parts[2].partition("/")[0]
+                f_chunks.append(f"{i0} {i1} {i2}")
+            else:
+                fallback = True
+                break
+    if not fallback and v_chunks and f_chunks:
+        vert = np.fromstring(" ".join(v_chunks), dtype=np.float32, sep=" ")
+        face = np.fromstring(" ".join(f_chunks), dtype=np.int32, sep=" ")
+        if vert.size == v_count * 3 and face.size == len(f_chunks) * 3:
+            vert = vert.reshape(v_count, 3)
+            face = face.reshape(len(f_chunks), 3) - 1
+        else:
+            fallback = True
+    if fallback or not v_chunks or not f_chunks:
+        vertices, faces = [], []
+        for line in text.splitlines():
             fields = line.split()
             if not fields or fields[0].startswith("#"):
                 continue
@@ -56,8 +92,8 @@ def _read_obj(path: Path, name: str, kind: str) -> MeshSpec:
                 faces.extend(
                     (ids[0], ids[i], ids[i + 1]) for i in range(1, len(ids) - 1)
                 )
-    vert = np.asarray(vertices, np.float32)
-    face = np.asarray(faces, np.int32)
+        vert = np.asarray(vertices, np.float32)
+        face = np.asarray(faces, np.int32)
     if (
         vert.ndim != 2
         or vert.shape[1:] != (3,)
@@ -205,14 +241,19 @@ def _skinning_transforms(
     parents: np.ndarray,
     corrections: Any,
 ) -> Any:
+    batch, joints = rotations.shape[0], len(parents)
+    locals_mat = torch.zeros(
+        (batch, joints, 4, 4), device=rotations.device, dtype=rotations.dtype
+    )
+    locals_mat[:, :, 3, 3] = 1.0
+    locals_mat[:, :, :3, :3] = rotations
+    locals_mat[:, 0, :3, 3] = roots
+    if joints > 1:
+        locals_mat[:, 1:, :3, 3] = rest[1:] - rest[parents[1:]]
+    locals_mat = locals_mat @ corrections
     global_poses = []
     for joint, parent in enumerate(parents):
-        local = torch.eye(4, device=rotations.device, dtype=rotations.dtype).repeat(
-            len(rotations), 1, 1
-        )
-        local[:, :3, :3] = rotations[:, joint]
-        local[:, :3, 3] = roots if parent < 0 else rest[joint] - rest[parent]
-        local = local @ corrections[:, joint]
+        local = locals_mat[:, joint]
         global_poses.append(local if parent < 0 else global_poses[parent] @ local)
     transforms = torch.stack(global_poses, dim=1)
     transforms[:, :, :3, 3] -= (transforms[:, :, :3, :3] @ rest[..., None])[..., 0]
@@ -220,8 +261,16 @@ def _skinning_transforms(
 
 
 def _pose(torch: Any, points: Any, weights: Any, transforms: Any) -> Any:
-    homogeneous = torch.cat((points, torch.ones_like(points[..., :1])), dim=-1)
-    return torch.einsum("vj,bjxy,bvy->bvx", weights, transforms, homogeneous)[..., :3]
+    batch, joints = transforms.shape[0], transforms.shape[1]
+    rot_flat = transforms[:, :, :3, :3].permute(1, 0, 2, 3).reshape(joints, batch * 9)
+    blended_rot = (
+        torch.matmul(weights, rot_flat).reshape(-1, batch, 3, 3).permute(1, 0, 2, 3)
+    )
+    trans_flat = transforms[:, :, :3, 3].permute(1, 0, 2).reshape(joints, batch * 3)
+    blended_trans = (
+        torch.matmul(weights, trans_flat).reshape(-1, batch, 3).permute(1, 0, 2)
+    )
+    return torch.matmul(blended_rot, points.unsqueeze(-1)).squeeze(-1) + blended_trans
 
 
 class SOMAModel:
@@ -285,6 +334,21 @@ class SOMAModel:
                     tensor(blended_weights),
                 )
             )
+        if self._bindings:
+            self._packed_rest = torch.cat([b[0] for b in self._bindings], dim=0)
+            self._packed_ids = torch.cat([b[1] for b in self._bindings], dim=0)
+            self._packed_blend = torch.cat([b[2] for b in self._bindings], dim=0)
+            self._packed_weights = torch.cat([b[3] for b in self._bindings], dim=0)
+            counts = [len(m.rest_vertices) for m in meshes]
+            starts = np.cumsum([0, *counts[:-1]]).tolist()
+            stops = np.cumsum(counts).tolist()
+            self._packed_slices = list(zip([m.name for m in meshes], starts, stops))
+        else:
+            self._packed_rest = None
+            self._packed_ids = None
+            self._packed_blend = None
+            self._packed_weights = None
+            self._packed_slices = []
 
     def skinning_weights(self) -> dict[str, np.ndarray]:
         """Copy native per-vertex joint weights for the loaded output surfaces.
@@ -375,12 +439,30 @@ class SOMAModel:
                     .cpu()
                     .numpy()
                 )
-                for mesh, (rest, ids, blend, weights) in zip(
-                    self.meshes, self._bindings
-                ):
-                    displacement = (blend[None, ..., None] * dm[:, ids]).sum(2)
-                    posed = _pose(torch, rest + displacement, weights, transforms)
-                    muscles[mesh.name][begin:end] = posed.cpu().numpy()
+                if self._packed_rest is not None:
+                    dm_flat = dm.permute(1, 0, 2).reshape(dm.shape[1], -1)
+                    all_disp = (
+                        torch.nn.functional.embedding_bag(
+                            self._packed_ids,
+                            dm_flat,
+                            per_sample_weights=self._packed_blend,
+                            mode="sum",
+                        )
+                        .reshape(-1, dm.shape[0], 3)
+                        .permute(1, 0, 2)
+                    )
+                    posed_all = (
+                        _pose(
+                            torch,
+                            self._packed_rest + all_disp,
+                            self._packed_weights,
+                            transforms,
+                        )
+                        .cpu()
+                        .numpy()
+                    )
+                    for m_name, s_idx, e_idx in self._packed_slices:
+                        muscles[m_name][begin:end] = posed_all[:, s_idx:e_idx]
         if not np.isfinite(skin).all() or any(
             not np.isfinite(x).all() for x in muscles.values()
         ):

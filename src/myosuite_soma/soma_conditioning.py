@@ -568,7 +568,10 @@ def train_conditioning(
     ):
         raise ValueError("Invalid bounded integer centers/rank/pose_rank")
     if any(
-        not np.isfinite(value) or value <= 0
+        isinstance(value, (bool, str))
+        or not np.isscalar(value)
+        or not np.isfinite(value)
+        or value <= 0
         for value in (
             cfg.radius_m,
             cfg.ridge,

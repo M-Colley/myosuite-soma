@@ -506,7 +506,7 @@ def target_joint_positions(
     scratch = mujoco.MjData(model)
     for frame, pose in enumerate(poses):
         scratch.qpos[:] = pose
-        mujoco.mj_forward(model, scratch)
+        mujoco.mj_kinematics(model, scratch)
         for joint, target, index in bindings:
             targets[frame, joint] = (
                 scratch.xpos[index] + scratch.xmat[index].reshape(3, 3) @ target.offset
@@ -530,27 +530,35 @@ def _field(
     radius: float,
     jacobian: bool = False,
 ) -> tuple[np.ndarray, float, float]:
+    from scipy.spatial.distance import cdist
+
     output = np.empty_like(points, dtype=float)
     minimum = 1.0
     maximum_gradient = 0.0
+    inv_r2 = -20.0 / (radius * radius)
+    coeff_nodes = (
+        (coefficients[:, :, None] * nodes[:, None, :]).reshape(len(nodes), 9)
+        if jacobian
+        else None
+    )
+    eye3 = np.eye(3)
     for begin in range(0, len(points), 4096):
-        values = points[begin : begin + 4096]
-        output[begin : begin + 4096] = (
-            values + _kernel(values, nodes, radius) @ coefficients
-        )
-        if jacobian:
-            delta = values[:, None] - nodes
-            distance = np.linalg.norm(delta, axis=2) / radius
-            gradient = (
-                -20 * np.maximum(1 - distance, 0)[..., None] ** 3 * delta / radius**2
-            )
-            derivative = np.eye(3)[None] + np.einsum(
-                "ni,vnj->vij", coefficients, gradient
-            )
+        values = np.asarray(points[begin : begin + 4096], dtype=np.float64)
+        distance = cdist(values, nodes) / radius
+        support = np.maximum(1.0 - distance, 0.0)
+        support3 = support * support * support
+        kernel = support3 * support * (4.0 * distance + 1.0)
+        output[begin : begin + 4096] = values + kernel @ coefficients
+        if jacobian and coeff_nodes is not None:
+            weights = inv_r2 * support3
+            wc = weights @ coefficients
+            wcn = (weights @ coeff_nodes).reshape(-1, 3, 3)
+            diff = wc[:, :, None] * values[:, None, :] - wcn
+            derivative = eye3[None] + diff
             minimum = min(minimum, float(np.linalg.det(derivative).min()))
             maximum_gradient = max(
                 maximum_gradient,
-                float(np.linalg.norm(derivative - np.eye(3)[None], axis=(1, 2)).max()),
+                float(np.linalg.norm(diff, axis=(1, 2)).max()),
             )
     return output, minimum, maximum_gradient
 
@@ -618,15 +626,20 @@ def _contact_inputs(
         or model.geom_bodyid[floor] != 0
     ):
         raise ValueError("Visual contact requires an explicit static source plane")
+    explicit_pairs = {
+        (int(g1), int(g2)) for g1, g2 in zip(model.pair_geom1, model.pair_geom2)
+    } | {(int(g2), int(g1)) for g1, g2 in zip(model.pair_geom1, model.pair_geom2)}
     if any(
-        not (model.geom_contype[index] or model.geom_conaffinity[index])
+        (floor, index) not in explicit_pairs
+        and not (model.geom_contype[index] or model.geom_conaffinity[index])
         for index in ids
     ):
         raise ValueError(
             "Configured contact geoms must participate in source collisions"
         )
     if any(
-        not (
+        (floor, index) not in explicit_pairs
+        and not (
             (model.geom_contype[index] & model.geom_conaffinity[floor])
             or (model.geom_contype[floor] & model.geom_conaffinity[index])
         )
@@ -634,7 +647,11 @@ def _contact_inputs(
     ):
         raise ValueError("Configured foot/floor collision masks do not interact")
     excluded = set(model.exclude_signature.tolist())
-    if any(int(model.geom_bodyid[index]) in excluded for index in ids):
+    if any(
+        (floor, index) not in explicit_pairs
+        and int(model.geom_bodyid[index]) in excluded
+        for index in ids
+    ):
         raise ValueError(
             "Configured foot body is explicitly excluded from the world floor"
         )
@@ -644,7 +661,7 @@ def _contact_inputs(
     normals, origins, clearance = [], [], []
     for pose in qpos:
         scratch.qpos[:] = pose
-        mujoco.mj_forward(model, scratch)
+        mujoco.mj_kinematics(model, scratch)
         normal = scratch.geom_xmat[floor].reshape(3, 3)[:, 2].copy()
         origin = scratch.geom_xpos[floor].copy()
         lower = min(
@@ -898,7 +915,8 @@ def deform_animation(
         )
         displacement = float(np.linalg.norm(mapped - points, axis=1).max())
         safe_gradient = min(
-            config.max_gradient_norm, 1 - config.min_jacobian ** (1 / 3) - 1e-6
+            config.max_gradient_norm,
+            max(0.0, 0.999 * (1.0 - config.min_jacobian ** (1.0 / 3.0))),
         )
         strength = min(
             1.0,
@@ -937,7 +955,7 @@ def deform_animation(
         raise ValueError("Smoothed registration exceeds its Jacobian bound")
     maximum_displacement = 0.0
     for frame, (strength, smoothed) in enumerate(zip(strengths, smoothed_strengths)):
-        ratio = smoothed / strength
+        ratio = smoothed / strength if strength > 0.0 else 0.0
         moved_joints[frame] = source[frame] + ratio * (
             moved_joints[frame] - source[frame]
         )

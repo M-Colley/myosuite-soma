@@ -72,9 +72,16 @@ def _worker(path: Path, mode: str) -> dict[str, Any]:
     }
 
 
-def _inference(config_path: Path, motion_path: Path, env_id: str) -> dict[str, Any]:
+def _inference(
+    config_path: Path,
+    motion_path: Path,
+    *,
+    env_id: str | None = None,
+    myo_sim_name: str | None = None,
+    model_path: Path | None = None,
+) -> dict[str, Any]:
+    import mujoco
     import torch
-    from myosuite import make_env
     from myosuite_soma.soma import SomaConfig, retarget_rotations
     from myosuite_soma.soma_model import load_soma_model
 
@@ -82,7 +89,30 @@ def _inference(config_path: Path, motion_path: Path, env_id: str) -> dict[str, A
     config = SomaConfig.from_json(config_path)
     with np.load(motion_path, allow_pickle=False) as motion:
         qpos = motion["qpos"]
-    env = make_env(env_id)
+    env = None
+    if env_id is not None:
+        from myosuite import make_env
+
+        env = make_env(env_id)
+        model = env.unwrapped.model
+        source_label = env_id
+    elif myo_sim_name is not None:
+        import myo_sim
+
+        model = myo_sim.load_model(myo_sim_name)
+        source_label = f"myo_sim:{myo_sim_name}"
+    elif model_path is not None:
+        resolved = model_path.resolve()
+        if resolved.suffix.lower() == ".mjb":
+            model = mujoco.MjModel.from_binary_path(str(resolved))
+        elif resolved.suffix.lower() == ".zip":
+            with resolved.open("rb") as stream:
+                model = mujoco.MjSpec.from_zip(stream).compile()
+        else:
+            model = mujoco.MjModel.from_xml_path(str(resolved))
+        source_label = str(resolved)
+    else:
+        raise ValueError("Inference benchmark requires --env, --myo-sim or --model")
     try:
         start = time.perf_counter()
         predictor = load_soma_model(
@@ -96,7 +126,7 @@ def _inference(config_path: Path, motion_path: Path, env_id: str) -> dict[str, A
         loaded = time.perf_counter() - start
         start = time.perf_counter()
         rotations = retarget_rotations(
-            config, env.unwrapped.model, qpos, predictor.joint_names, predictor.parents
+            config, model, qpos, predictor.joint_names, predictor.parents
         )
         retargeted = time.perf_counter() - start
         roots = np.broadcast_to(predictor.rest_joints[0], (len(qpos), 3)).copy()
@@ -107,7 +137,7 @@ def _inference(config_path: Path, motion_path: Path, env_id: str) -> dict[str, A
         result = predictor.predict(rotations, root_positions=roots)
         elapsed = time.perf_counter() - start
         return {
-            "environment": env_id,
+            "environment": source_label,
             "subject": config.subject,
             "device": config.device,
             "batch_size": config.batch_size,
@@ -124,7 +154,8 @@ def _inference(config_path: Path, motion_path: Path, env_id: str) -> dict[str, A
             else None,
         }
     finally:
-        env.close()
+        if env is not None:
+            env.close()
 
 
 def main() -> None:
@@ -136,7 +167,10 @@ def main() -> None:
     parser.add_argument("--max-error-mm", type=float, default=0.1)
     parser.add_argument("--config", type=Path)
     parser.add_argument("--motion", type=Path)
-    parser.add_argument("--env")
+    model_source = parser.add_mutually_exclusive_group()
+    model_source.add_argument("--env")
+    model_source.add_argument("--myo-sim")
+    model_source.add_argument("--model", type=Path)
     parser.add_argument("--worker", choices=("npz", "chunks"), help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.worker:
@@ -145,10 +179,13 @@ def main() -> None:
     from myosuite_soma.soma import load_animation
     from myosuite_soma.soma_cache import write_archive
 
-    if any((args.config, args.motion, args.env)) and not all(
-        (args.config, args.motion, args.env)
+    has_source = any((args.env, args.myo_sim, args.model))
+    if any((args.config, args.motion, has_source)) and not all(
+        (args.config, args.motion, has_source)
     ):
-        parser.error("--config, --motion and --env must be supplied together")
+        parser.error(
+            "--config, --motion and one of --env/--myo-sim/--model must be supplied together"
+        )
     args.output.mkdir(parents=True, exist_ok=True)
     results: dict[str, Any] = {
         "python": sys.version,
@@ -198,7 +235,13 @@ def main() -> None:
             {"path": str(path), **json.loads(completed.stdout.strip().splitlines()[-1])}
         )
     if args.config is not None:
-        results["inference"] = _inference(args.config, args.motion, args.env)
+        results["inference"] = _inference(
+            args.config,
+            args.motion,
+            env_id=args.env,
+            myo_sim_name=args.myo_sim,
+            model_path=args.model,
+        )
     (args.output / "benchmark.json").write_text(
         json.dumps(results, indent=2) + "\n", encoding="utf-8"
     )

@@ -78,6 +78,10 @@ def _refresh_legacy_collision_bounds(model: mujoco.MjModel) -> None:
     """
     if mujoco.mj_version() >= 3017000:
         return
+    if hasattr(model, "site_sameframe"):
+        model.site_sameframe[:] = 0
+    if hasattr(model, "geom_sameframe"):
+        model.geom_sameframe[:] = 0
     for geom in range(model.ngeom):
         kind = int(model.geom_type[geom])
         size = model.geom_size[geom]
@@ -325,6 +329,294 @@ def _native_muscle(model: mujoco.MjModel, index: int) -> bool:
     ) and int(model.actuator_biastype[index]) == int(mujoco.mjtBias.mjBIAS_MUSCLE)
 
 
+def _dgf_kind(model: mujoco.MjModel, index: int) -> int:
+    """Return myo_sim v0.3 DGF actuator_user kind (1 compliant, 2 rigid, 0 none)."""
+    if int(model.nuser_actuator) < 11:
+        return 0
+    kind = float(model.actuator_user[index, 0])
+    return int(kind) if kind in (1.0, 2.0) else 0
+
+
+def _reject_installed_compliant_plant(model: mujoco.MjModel) -> None:
+    """Reject models mutated in place by myo_sim CompliantTendons.install."""
+    if int(model.nuser_actuator) < 11:
+        return
+    for index in range(model.nu):
+        if _dgf_kind(model, index) in (1, 2) and not _native_muscle(model, index):
+            raise ValueError(
+                f"Actuator {model.actuator(index).name} has an installed myo_sim "
+                "CompliantTendons callback (fixed gain / affine bias); pass an "
+                "uninstalled MjModel or call plant.restore(model) first"
+            )
+
+
+def _actuator_uses_edits(
+    model: mujoco.MjModel,
+    index: int,
+    edited_sites: set[int],
+    edited_geoms: set[int],
+) -> bool:
+    """Return True if an actuator's path references any edited site or wrap geom."""
+    trn = int(model.actuator_trntype[index])
+    if trn == int(mujoco.mjtTrn.mjTRN_SITE):
+        return (
+            int(model.actuator_trnid[index, 0]) in edited_sites
+            or int(model.actuator_trnid[index, 1]) in edited_sites
+        )
+    if trn != int(mujoco.mjtTrn.mjTRN_TENDON):
+        return False
+    tendon = int(model.actuator_trnid[index, 0])
+    start = int(model.tendon_adr[tendon])
+    end = start + int(model.tendon_num[tendon])
+    site_wrap = int(mujoco.mjtWrap.mjWRAP_SITE)
+    geom_wraps = (
+        int(mujoco.mjtWrap.mjWRAP_SPHERE),
+        int(mujoco.mjtWrap.mjWRAP_CYLINDER),
+    )
+    for w in range(start, end):
+        wtype = int(model.wrap_type[w])
+        obj = int(model.wrap_objid[w])
+        if wtype == site_wrap and obj in edited_sites:
+            return True
+        if wtype in geom_wraps and obj in edited_geoms:
+            return True
+    return False
+
+
+def _project_posture_equalities(
+    model: mujoco.MjModel, data: mujoco.MjData, qpos: np.ndarray
+) -> np.ndarray:
+    """Project active scalar joint and single-joint tendon equalities onto qpos."""
+    pose = qpos.copy()
+    pending_joint: dict[int, int] = {}
+    tendon_eqs: list[tuple[int, int, float, int]] = []
+    for eq in range(model.neq):
+        if not model.eq_active0[eq]:
+            continue
+        eq_type = int(model.eq_type[eq])
+        if eq_type == int(mujoco.mjtEq.mjEQ_JOINT):
+            pending_joint[int(model.eq_obj1id[eq])] = eq
+        elif eq_type == int(mujoco.mjtEq.mjEQ_TENDON):
+            t1, t2 = int(model.eq_obj1id[eq]), int(model.eq_obj2id[eq])
+            if (
+                t2 >= 0
+                and int(model.tendon_num[t1]) == 1
+                and int(model.wrap_type[model.tendon_adr[t1]])
+                == int(mujoco.mjtWrap.mjWRAP_JOINT)
+            ):
+                wadr = int(model.tendon_adr[t1])
+                coef = float(model.wrap_prm[wadr])
+                if abs(coef) > 1e-12:
+                    tendon_eqs.append((eq, int(model.wrap_objid[wadr]), coef, t1))
+    while pending_joint:
+        ready = [
+            j
+            for j, eq in pending_joint.items()
+            if int(model.eq_obj2id[eq]) not in pending_joint
+        ]
+        if not ready:
+            break
+        for child in ready:
+            eq = pending_joint.pop(child)
+            parent = int(model.eq_obj2id[eq])
+            c_adr = int(model.jnt_qposadr[child])
+            x = (
+                pose[int(model.jnt_qposadr[parent])]
+                - model.qpos0[int(model.jnt_qposadr[parent])]
+                if parent >= 0
+                else 0.0
+            )
+            pose[c_adr] = model.qpos0[c_adr] + float(
+                np.polynomial.polynomial.polyval(x, model.eq_data[eq, :5])
+            )
+    if tendon_eqs:
+        data.qpos[:] = pose
+        mujoco.mj_kinematics(model, data)
+        mujoco.mj_tendon(model, data)
+        for eq, jnt_id, coef, t1 in tendon_eqs:
+            t2 = int(model.eq_obj2id[eq])
+            q_adr = int(model.jnt_qposadr[jnt_id])
+            dif = float(data.ten_length[t2] - model.tendon_length0[t2])
+            target_l1 = float(model.tendon_length0[t1]) + float(
+                np.polynomial.polynomial.polyval(dif, model.eq_data[eq, :5])
+            )
+            current_l1 = float(data.ten_length[t1])
+            pose[q_adr] += (target_l1 - current_l1) / coef
+    return pose
+
+
+def _kinematic_length_ranges(
+    original: mujoco.MjModel,
+    model: mujoco.MjModel,
+    indices: list[int],
+) -> dict[int, np.ndarray]:
+    """Compute fallback actuator length ranges via deterministic kinematic sweeps."""
+    orig_data = mujoco.MjData(original)
+    new_data = mujoco.MjData(model)
+    dependent: set[int] = set()
+    for eq in range(model.neq):
+        if not model.eq_active0[eq]:
+            continue
+        eq_type = int(model.eq_type[eq])
+        if eq_type == int(mujoco.mjtEq.mjEQ_JOINT):
+            dependent.add(int(model.eq_obj1id[eq]))
+        elif eq_type == int(mujoco.mjtEq.mjEQ_TENDON):
+            t1 = int(model.eq_obj1id[eq])
+            if int(model.tendon_num[t1]) == 1 and int(
+                model.wrap_type[model.tendon_adr[t1]]
+            ) == int(mujoco.mjtWrap.mjWRAP_JOINT):
+                dependent.add(int(model.wrap_objid[model.tendon_adr[t1]]))
+
+    scalar_joints = [
+        j
+        for j in range(model.njnt)
+        if j not in dependent
+        and bool(model.jnt_limited[j])
+        and int(model.jnt_type[j])
+        in (int(mujoco.mjtJoint.mjJNT_HINGE), int(mujoco.mjtJoint.mjJNT_SLIDE))
+    ]
+    postures = [_project_posture_equalities(model, new_data, model.qpos0)]
+    for j in scalar_joints:
+        adr = int(model.jnt_qposadr[j])
+        lo, hi = float(model.jnt_range[j, 0]), float(model.jnt_range[j, 1])
+        for val in (lo, 0.5 * (lo + hi), hi):
+            p = model.qpos0.copy()
+            p[adr] = val
+            postures.append(_project_posture_equalities(model, new_data, p))
+    rng = np.random.default_rng(0)
+    for _ in range(64):
+        p = model.qpos0.copy()
+        for j in scalar_joints:
+            adr = int(model.jnt_qposadr[j])
+            lo, hi = float(model.jnt_range[j, 0]), float(model.jnt_range[j, 1])
+            p[adr] = rng.uniform(lo, hi)
+        postures.append(_project_posture_equalities(model, new_data, p))
+
+    act_arr = np.asarray(indices, dtype=int)
+    orig_lengths = np.empty((len(postures), len(indices)), dtype=float)
+    new_lengths = np.empty((len(postures), len(indices)), dtype=float)
+    for row, pose in enumerate(postures):
+        orig_data.qpos[:] = pose
+        mujoco.mj_kinematics(original, orig_data)
+        mujoco.mj_comPos(original, orig_data)
+        mujoco.mj_tendon(original, orig_data)
+        mujoco.mj_transmission(original, orig_data)
+        orig_lengths[row] = orig_data.actuator_length[act_arr]
+
+        new_data.qpos[:] = pose
+        mujoco.mj_kinematics(model, new_data)
+        mujoco.mj_comPos(model, new_data)
+        mujoco.mj_tendon(model, new_data)
+        mujoco.mj_transmission(model, new_data)
+        new_lengths[row] = new_data.actuator_length[act_arr]
+
+    resolved: dict[int, np.ndarray] = {}
+    for col, index in enumerate(indices):
+        l_orig = orig_lengths[:, col]
+        l_new = new_lengths[:, col]
+        orig_range = original.actuator_lengthrange[index].astype(float)
+        ptp_orig = float(np.ptp(l_orig))
+        ptp_new = float(np.ptp(l_new))
+        if ptp_new <= 1e-9 and ptp_orig <= 1e-9 and orig_range[1] > orig_range[0]:
+            delta = float(np.median(l_new - l_orig))
+            candidate = orig_range + delta
+        elif ptp_orig > 1e-9 and ptp_new > 1e-9 and orig_range[1] > orig_range[0]:
+            centered_orig = l_orig - l_orig.mean()
+            centered_new = l_new - l_new.mean()
+            var_orig = float(np.dot(centered_orig, centered_orig))
+            var_new = float(np.dot(centered_new, centered_new))
+            cov = float(np.dot(centered_orig, centered_new))
+            slope = cov / var_orig if var_orig > 0 else 0.0
+            r2 = (cov * cov) / (var_orig * var_new) if var_orig * var_new > 0 else 0.0
+            if slope > 1e-6 and r2 >= 0.95:
+                intercept = float(l_new.mean() - slope * l_orig.mean())
+                candidate = intercept + slope * orig_range
+            else:
+                candidate = np.array([float(l_new.min()), float(l_new.max())])
+        else:
+            candidate = np.array([float(l_new.min()), float(l_new.max())])
+        is_spatial = int(model.actuator_trntype[index]) == int(
+            mujoco.mjtTrn.mjTRN_TENDON
+        )
+        if is_spatial:
+            t_id = int(model.actuator_trnid[index, 0])
+            t_adr = int(model.tendon_adr[t_id])
+            t_num = int(model.tendon_num[t_id])
+            is_spatial = not any(
+                int(w) == int(mujoco.mjtWrap.mjWRAP_JOINT)
+                for w in model.wrap_type[t_adr : t_adr + t_num]
+            )
+        if (
+            not np.isfinite(candidate).all()
+            or (is_spatial and candidate[0] < 0)
+            or candidate[1] <= candidate[0]
+        ):
+            raise ValueError(
+                f"Length-range recomputation failed for {model.actuator(index).name}: "
+                "degenerate kinematic length range. Review paths/limits or supply "
+                "independently calibrated lengthrange_m."
+            )
+        resolved[index] = candidate
+    return resolved
+
+
+def _sync_dgf_user_record(
+    original: mujoco.MjModel,
+    model: mujoco.MjModel,
+    index: int,
+    *,
+    explicit_fibre_tendon: tuple[float, float] | None = None,
+) -> None:
+    """Keep myo_sim v0.3 DGF actuator_user parameters aligned with native edits."""
+    kind = _dgf_kind(model, index)
+    if kind == 0:
+        return
+    if model.actuator_gainprm[index, 2] != original.actuator_gainprm[index, 2]:
+        model.actuator_user[index, 1] = float(model.actuator_gainprm[index, 2])
+    if model.actuator_biasprm[index, 7] != original.actuator_biasprm[index, 7]:
+        old_fpmax = float(original.actuator_biasprm[index, 7])
+        new_fpmax = float(model.actuator_biasprm[index, 7])
+        if new_fpmax == 0.0:
+            model.actuator_user[index, 8] = 0.0
+        elif old_fpmax > 0.0:
+            model.actuator_user[index, 8] = (
+                float(original.actuator_user[index, 8]) * new_fpmax / old_fpmax
+            )
+    if explicit_fibre_tendon is not None:
+        fibre, tendon = explicit_fibre_tendon
+        if kind == 1 and tendon <= 0.0:
+            raise ValueError(
+                f"Compliant DGF actuator {model.actuator(index).name} requires positive "
+                "tendon_slack_length_m; use a *_rigid model for zero-slack tendons"
+            )
+        model.actuator_user[index, 2] = fibre
+        model.actuator_user[index, 3] = tendon
+        return
+    range_changed = not np.array_equal(
+        model.actuator_lengthrange[index], original.actuator_lengthrange[index]
+    ) or not np.array_equal(
+        model.actuator_gainprm[index, :2], original.actuator_gainprm[index, :2]
+    )
+    if range_changed:
+        r0_old, r1_old = original.actuator_gainprm[index, :2]
+        lo_old, hi_old = original.actuator_lengthrange[index]
+        r0_new, r1_new = model.actuator_gainprm[index, :2]
+        lo_new, hi_new = model.actuator_lengthrange[index]
+        if r1_old > r0_old and hi_old > lo_old and r1_new > r0_new and hi_new > lo_new:
+            l0_old = float((hi_old - lo_old) / (r1_old - r0_old))
+            lt_old = float(lo_old - r0_old * l0_old)
+            l0_new = float((hi_new - lo_new) / (r1_new - r0_new))
+            lt_new = float(lo_new - r0_new * l0_new)
+            scale = l0_new / l0_old
+            orig_lopt = float(original.actuator_user[index, 2])
+            orig_lts = float(original.actuator_user[index, 3])
+            new_lopt = orig_lopt * scale
+            new_lts = lt_new + scale * (orig_lts - lt_old)
+            min_lts = 1e-6 if kind == 1 else 0.0
+            model.actuator_user[index, 2] = new_lopt
+            model.actuator_user[index, 3] = max(new_lts, min_lts)
+
+
 def _source(source: Any) -> tuple[mujoco.MjModel, Any, str]:
     if isinstance(source, mujoco.MjModel):
         return copy.copy(source), None, "compiled_model"
@@ -334,11 +626,11 @@ def _source(source: Any) -> tuple[mujoco.MjModel, Any, str]:
     path = Path(source).resolve()
     if path.suffix.lower() == ".mjb":
         return mujoco.MjModel.from_binary_path(str(path)), None, str(path)
-    spec = (
-        mujoco.MjSpec.from_zip(str(path))
-        if path.suffix.lower() == ".zip"
-        else mujoco.MjSpec.from_file(str(path))
-    )
+    if path.suffix.lower() == ".zip":
+        with path.open("rb") as stream:
+            spec = mujoco.MjSpec.from_zip(stream)
+    else:
+        spec = mujoco.MjSpec.from_file(str(path))
     return spec.compile(), spec, str(path)
 
 
@@ -409,6 +701,7 @@ def build_physical_model(
     """
     profile = _json_profile(profile, allow_synthetic)
     model, spec, origin = _source(source)
+    _reject_installed_compliant_plant(model)
     original = copy.copy(model)
     before = physical_digest(model)
     expected = profile.get("source_model_sha256")
@@ -428,10 +721,10 @@ def build_physical_model(
         if model.body_simple[body] and (com_changes or tensor_changes):
             recompile_bodies.append(name)
     if recompile_bodies:
-        if spec is None:
+        if spec is None or not hasattr(mujoco.MjsBody, "simple"):
             raise ValueError(
                 "COM/tensor edits invalidate this compiled simple-body mass-matrix layout. "
-                "Supply the original MjSpec or XML so native sparsity can be recompiled."
+                "Supply the original MjSpec or XML on MuJoCo 3.15+ so native sparsity can be recompiled."
             )
         # Sparse matrix layouts and allocation sizes are compiler products.
         # Clearing body_simple/dof_simplenum in-place is insufficient and can
@@ -728,6 +1021,29 @@ def build_physical_model(
     # Geometry sizes/bounds, body inertias and acc0 all need fresh constants.
     mujoco.mj_setConst(model, mujoco.MjData(model))
     if recompute:
+        explicit_recompute = (
+            not geometry_changed and profile.get("recompute_lengthrange") is True
+        )
+        body_geom_changed = any(
+            "pos_m" in edit or "scale" in edit for edit in profile["bodies"].values()
+        )
+        edited_sites = {
+            _id(model, mujoco.mjtObj.mjOBJ_SITE, name) for name in profile["sites"]
+        }
+        edited_geoms = {
+            _id(model, mujoco.mjtObj.mjOBJ_GEOM, name) for name in profile["geoms"]
+        }
+        candidates = [
+            index
+            for index in range(model.nu)
+            if _native_muscle(model, index)
+            and index not in explicit_ranges
+            and (
+                explicit_recompute
+                or body_geom_changed
+                or _actuator_uses_edits(model, index, edited_sites, edited_geoms)
+            )
+        ]
         options = mujoco.MjLROpt()
         mujoco.mj_defaultLROpt(options)
         options.useexisting = False
@@ -748,24 +1064,32 @@ def build_physical_model(
             "PASSIVE",
         ):
             disabled |= int(getattr(mujoco.mjtDisableBit, "mjDSBL_" + label, 0))
+        fallback_indices: list[int] = []
         try:
             model.opt.disableflags = disabled
             if options.timestep > 0:
                 model.opt.timestep = options.timestep
             data = mujoco.MjData(model)
-            for index in range(model.nu):
-                if _native_muscle(model, index) and index not in explicit_ranges:
-                    try:
-                        mujoco.mj_setLengthRange(model, data, index, options)
-                    except (mujoco.FatalError, RuntimeError, ValueError) as exc:
-                        raise ValueError(
-                            f"Length-range recomputation failed for {model.actuator(index).name}: {exc}. "
-                            "Review paths/limits or supply independently calibrated lengthrange_m."
-                        ) from exc
+            for index in candidates:
+                saved_range = model.actuator_lengthrange[index].copy()
+                try:
+                    mujoco.mj_setLengthRange(model, data, index, options)
+                except (mujoco.FatalError, RuntimeError, ValueError):
+                    model.actuator_lengthrange[index] = saved_range
+                    fallback_indices.append(index)
+                else:
                     report["lengthrange_recomputed"].append(model.actuator(index).name)
         finally:
             model.opt.disableflags = old_flags
             model.opt.timestep = old_timestep
+        if fallback_indices:
+            resolved = _kinematic_length_ranges(original, model, fallback_indices)
+            report["lengthrange_kinematic_fallback"] = []
+            for index, bounds in resolved.items():
+                model.actuator_lengthrange[index] = bounds
+                name = model.actuator(index).name
+                report["lengthrange_recomputed"].append(name)
+                report["lengthrange_kinematic_fallback"].append(name)
     for index, lengths in explicit_ranges.items():
         model.actuator_lengthrange[index] = lengths
     for index, (fibre, tendon) in effective_targets.items():
@@ -780,6 +1104,14 @@ def build_physical_model(
             )
         model.actuator_gainprm[index, :2] = operating
         model.actuator_biasprm[index, :2] = operating
+    for index in range(model.nu):
+        if _native_muscle(model, index):
+            _sync_dgf_user_record(
+                original,
+                model,
+                index,
+                explicit_fibre_tendon=effective_targets.get(index),
+            )
     report["effective_lengths"] = {}
     for index in range(model.nu):
         if not _native_muscle(model, index):
@@ -842,6 +1174,12 @@ def build_physical_model(
                     tendon_spec.springlength = model.tendon_lengthspring[
                         tendon_spec.id
                     ].copy()
+            if int(model.nuser_actuator) > 0:
+                for actuator_spec in spec.actuators:
+                    if 0 <= actuator_spec.id < model.nu:
+                        actuator_spec.userdata = model.actuator_user[
+                            actuator_spec.id
+                        ].copy()
         except ValueError as exc:
             report["mjcf_export_note"] = (
                 f"Native edits cannot be represented in this spec; use MJB: {exc}"
@@ -948,16 +1286,24 @@ def _check_portable(
         "actuator_biasprm",
         "actuator_dynprm",
         "actuator_lengthrange",
+        "actuator_user",
         "tendon_stiffness",
         "tendon_damping",
         "tendon_lengthspring",
         "qpos0",
     )
-    if (original.nq, original.nv, original.nu, original.nbody) != (
+    if (
+        original.nq,
+        original.nv,
+        original.nu,
+        original.nbody,
+        original.nuserdata,
+    ) != (
         restored.nq,
         restored.nv,
         restored.nu,
         restored.nbody,
+        restored.nuserdata,
     ):
         raise ValueError("Portable model changed native model dimensions")
     differences = {}
@@ -1085,10 +1431,14 @@ def save_physical_model(result: BuiltPhysicalModel, output_dir: Path | str) -> P
         if result.spec is not None:
             try:
                 portable = _portable_spec(result.spec)
-                portable.to_zip(str(temporary / "model.zip"))
+                zip_path = temporary / "model.zip"
+                with zip_path.open("wb") as stream:
+                    portable.to_zip(stream)
+                with zip_path.open("rb") as stream:
+                    restored_spec = mujoco.MjSpec.from_zip(stream)
                 export_report["editable_roundtrip"] = _check_portable(
                     result.model,
-                    mujoco.MjSpec.from_zip(str(temporary / "model.zip")).compile(),
+                    restored_spec.compile(),
                 )
                 (temporary / "model.xml").write_text(
                     portable.to_xml(), encoding="utf-8"

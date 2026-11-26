@@ -38,13 +38,20 @@ def _float32(values: Any, label: str) -> np.ndarray:
 
 def _normals(vertices: np.ndarray, faces: np.ndarray) -> np.ndarray:
     points = np.asarray(vertices, dtype=np.float64)
+    count = len(points)
     triangles = points[faces]
-    normals = np.zeros(points.shape, dtype=np.float64)
     cross = np.cross(
         triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0]
     )
-    for corner in range(3):
-        np.add.at(normals, faces[:, corner], cross)
+    f0, f1, f2 = faces[:, 0], faces[:, 1], faces[:, 2]
+    normals = np.column_stack(
+        [
+            np.bincount(f0, cross[:, axis], minlength=count)
+            + np.bincount(f1, cross[:, axis], minlength=count)
+            + np.bincount(f2, cross[:, axis], minlength=count)
+            for axis in range(3)
+        ]
+    )
     length = np.linalg.norm(normals, axis=1)
     nonzero = length > 0
     normals[nonzero] /= length[nonzero, None]

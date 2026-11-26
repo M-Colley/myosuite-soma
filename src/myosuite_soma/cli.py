@@ -28,8 +28,10 @@ def _doctor() -> None:
         "mujoco",
         "torch",
         "osqp",
+        "myo-sim",
         "myosuite",
         "usd-core",
+        "mujoco-usd",
         "ezc3d",
     ):
         try:
