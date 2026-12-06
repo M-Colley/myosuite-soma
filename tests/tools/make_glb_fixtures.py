@@ -101,7 +101,49 @@ def make_fixtures(output: Path) -> None:
         bind_matrices=bind,
         weights={"synthetic-skin": raw, "synthetic-muscle": raw[:, ::-1]},
     )
-    print("Created synthetic animated.glb and rigged.glb; no licensed assets loaded")
+
+    import mujoco
+    from myosuite_soma.skin_adapt import Skin, export_skin_glb
+
+    xml = """
+    <mujoco>
+      <worldbody>
+        <body name="synthetic-link-0" pos="0 0 0.3">
+          <joint name="j0" type="hinge" axis="0 1 0"/>
+          <geom type="sphere" size="0.05"/>
+          <body name="synthetic-link-1" pos="0 0 0.4">
+            <joint name="j1" type="hinge" axis="1 0 0"/>
+            <geom type="sphere" size="0.05"/>
+          </body>
+        </body>
+      </worldbody>
+    </mujoco>
+    """
+    model = mujoco.MjModel.from_xml_string(xml)
+    uv = np.linspace(0.1, 0.9, len(points) * 2, dtype=np.float32).reshape(-1, 2)
+    synth_skin = Skin(
+        vert=points.copy(),
+        texcoord=uv,
+        face=faces.copy(),
+        bone_names=["synthetic-link-0", "synthetic-link-1"],
+        bindpos=np.array([[0.0, 0.0, 0.3], [0.0, 0.0, 0.7]], dtype=np.float32),
+        bindquat=np.array(
+            [[1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]], dtype=np.float32
+        ),
+        vertid=[
+            np.arange(len(points), dtype=np.int32),
+            np.arange(4, len(points), dtype=np.int32),
+        ],
+        vertweight=[
+            np.array([1.0, 1.0, 1.0, 1.0, 0.4, 0.4, 0.4, 0.4], dtype=np.float32),
+            np.array([0.6, 0.6, 0.6, 0.6], dtype=np.float32),
+        ],
+    )
+    export_skin_glb(synth_skin, model, output / "adapted-skin.glb")
+    print(
+        "Created synthetic animated.glb, rigged.glb, and adapted-skin.glb; "
+        "no licensed assets loaded"
+    )
 
 
 def main() -> None:

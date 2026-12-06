@@ -69,19 +69,15 @@
   },
   "initial_guesses": [
     {
-      "elv_angle_r": -1.5707963267948966,
-      "shoulder_elv_r": 1.0,
+      "gh_joint_r": [0.0, 0.0, -0.8],
       "elbow_flexion_r": 0.5,
-      "elv_angle_l": -1.5707963267948966,
-      "shoulder_elv_l": 1.0,
+      "gh_joint_l": [0.0, 0.0, 0.8],
       "elbow_flexion_l": 0.5
     },
     {
-      "elv_angle_r": 1.5707963267948966,
-      "shoulder_elv_r": 1.0,
+      "gh_joint_r": [-0.8, 0.0, 0.0],
       "elbow_flexion_r": 0.5,
-      "elv_angle_l": 1.5707963267948966,
-      "shoulder_elv_l": 1.0,
+      "gh_joint_l": [0.8, 0.0, 0.0],
       "elbow_flexion_l": 0.5
     }
   ],

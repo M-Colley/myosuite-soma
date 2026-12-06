@@ -29,7 +29,15 @@ To use a standalone MuJoCo model (`XML`, `MJB`, or `ZIP`) or a registered `myo_s
 
 ```sh
 myosuite-soma export-glb rigged --config local-soma.json --model source-model.xml local-assets/anatomy-skin.glb
-myosuite-soma export-glb rigged --config local-soma.json --myo-sim myolegs_rigid local-assets/anatomy-skin.glb
+myosuite-soma export-glb rigged --config examples/soma_s1_v03_fullbody.json --myo-sim myofullbody local-assets/s1-v03-skin.glb
+myosuite-soma export-glb rigged --config examples/soma_s1_v03_fullbody_simple.json --myo-sim myofullbody_simple local-assets/s1-v03-simple-skin.glb
+```
+
+You can also adapt an existing MuJoCo `.skn` or rigged `.glb` visual skin directly to `myo_sim` v0.3 models without SOMA release assets. Consequently, the `skin adapt` command warps rest vertices with a 3D Wendland kernel, folds welded hand bones onto `lunate_r` and `lunate_l` for `myofullbody_simple`, splits neck weights across `myohead_cerv7` through `myohead_cerv1` for `myofullbody`, and verifies native MuJoCo `mjv_updateSkin` parity:
+
+```sh
+myosuite-soma skin adapt --input path/to/myofullbody.skn --myo-sim myofullbody --output local-assets/v03-skins/myofullbody.skn --glb local-assets/v03-skins/myofullbody.glb --verify-mujoco
+myosuite-soma skin adapt --input path/to/myofullbody.skn --myo-sim myofullbody_simple --hierarchy-myo-sim myofullbody --output local-assets/v03-skins/myofullbody_simple.skn --glb local-assets/v03-skins/myofullbody_simple.glb --verify-mujoco
 ```
 
 The converter evaluates the SOMA geometry at `model.qpos0`, binds it to the

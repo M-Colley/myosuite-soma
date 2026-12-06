@@ -17,6 +17,7 @@ COMMANDS = {
     "conditioning": "soma_conditioning",
     "benchmark": "benchmark",
     "physical": "physical",
+    "skin": "skin_adapt",
 }
 
 
@@ -115,3 +116,7 @@ def main(argv: list[str] | None = None) -> None:
         module.main()
     finally:
         sys.argv = previous
+
+
+if __name__ == "__main__":
+    main()

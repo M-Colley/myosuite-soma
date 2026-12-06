@@ -81,6 +81,7 @@ myosuite-soma cache anatomy.npz anatomy.chunks --chunk-frames 16 --max-error-mm 
 myosuite-soma export-usd anatomy.npz anatomy.usdc
 myosuite-soma export-glb animation anatomy.npz local-assets/anatomy-motion.glb
 myosuite-soma retarget --help
+myosuite-soma skin --help
 myosuite-soma conditioning --help
 myosuite-soma benchmark --help
 ```

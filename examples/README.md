@@ -9,6 +9,8 @@ policy, token or local machine path is included here.
 | `soma_elbow.json` | Generic `myoElbow1D6` identity-calibration starting point |
 | `soma_s1_elbow_calibrated.json` | Historical S1 / `myoElbowPose1D6MFixed-v0` geometric calibration |
 | `soma_s1_fullbody_calibrated.json` | S1 / `myoMimicFullbody-v0`, exact `musclemimic_models==1.0.6` |
+| `soma_s1_v03_fullbody.json` | S1 calibration adapted to `myo_sim` v0.3 `myofullbody` (`nq=179`) |
+| `soma_s1_v03_fullbody_simple.json` | S1 calibration adapted to `myo_sim` v0.3 `myofullbody_simple` (`nq=70`) |
 | `soma_s1_legs_calibrated.json` | S1 / `myoLegWalk-v0` source skeleton |
 | `soma_fullbody_ik.json` | IK landmark/objective configuration; not a SOMA asset config |
 | `soma_v03_fullbody_ik.json` | IK landmark and objective configuration for `myo_sim` v0.3 `myofullbody` |
@@ -44,4 +46,4 @@ models and release subjects, not a general personalized-body fit.
 
 ## Standalone `myo_sim` v0.3 notes
 
-Standalone `myo_sim` v0.3 composed models use `elbow_flexion_r` and `elbow_flexion_l` joint names, and `Full Body` serves as the world-parented free-joint ancestor of `pelvis`. Therefore, use `soma_v03_fullbody_ik.json` when running inverse-kinematics retargeting against `myo_sim` v0.3 `myofullbody`.
+Standalone `myo_sim` v0.3 composed models use `elbow_flexion_r` and `elbow_flexion_l` joint names, and `Full Body` serves as the world-parented free-joint ancestor of `pelvis`. Additionally, glenohumeral shoulders use spherical `gh_joint_r` and `gh_joint_l` ball joints, and `clavicle_r` and `clavicle_l` update their rest orientations on the scapulothoracic ribcage. Therefore, use `soma_v03_fullbody_ik.json` for inverse-kinematics retargeting and `soma_s1_v03_fullbody.json` or `soma_s1_v03_fullbody_simple.json` for SOMA S1 evaluation and rigged GLB skin export. You can adapt S2 through S5 profiles locally via `myosuite-soma skin adapt-soma-config`.

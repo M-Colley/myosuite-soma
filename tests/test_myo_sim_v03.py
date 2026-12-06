@@ -394,6 +394,73 @@ def test_tendon_equality_couplings_and_welded_root_ik_and_inverse_dynamics(tmp_p
         check_d.xpos[model.body("pelvis").id], positions[0], atol=1e-7
     )
 
+    # IK retargeter also solves mjJNT_BALL shoulder joints (gh_joint_r/l in v0.3) within cone limits.
+    ball_model = mujoco.MjModel.from_xml_string(
+        '<mujoco><compiler angle="radian"/><worldbody>'
+        '<body name="torso" pos="0 0 1"><freejoint name="root"/><geom size="0.05"/>'
+        '<body name="humerus" pos="0 -0.2 0">'
+        '<joint name="gh_joint_r" type="ball" limited="true" range="0 1.2"/>'
+        '<geom size="0.03"/><body name="hand" pos="0 0 -0.3"><geom size="0.02"/></body>'
+        "</body></body></worldbody></mujoco>"
+    )
+    ball_ref = mujoco.MjData(ball_model)
+    ball_ref.qpos[:] = ball_model.qpos0
+    mujoco.mj_kinematics(ball_model, ball_ref)
+    ball_profile = soma.SomaConfig(
+        data_root=tmp_path,
+        subject="S1",
+        checkpoint=tmp_path / "dummy.pth",
+        body_map={
+            "Hips": soma.BodyMapping("torso", "world"),
+            "Arm": soma.BodyMapping("humerus", "torso"),
+        },
+        rest_qpos=ball_model.qpos0.copy(),
+        anchor_body="torso",
+        root_body="torso",
+        anchor_joint="Hips",
+    )
+    ball_pred = SimpleNamespace(
+        joint_names=("Hips", "Arm"),
+        parents=np.array([-1, 0]),
+        rest_joints=np.array(
+            [
+                ball_ref.xpos[ball_model.body("torso").id],
+                ball_ref.xpos[ball_model.body("hand").id],
+            ]
+        ),
+    )
+    ball_ik = IKConfig(
+        landmarks={"Arm": JointTarget(body="hand")},
+        orientation_weights={"Arm": 1.0},
+        initial_guesses=({"gh_joint_r": [0.1, -0.2, 0.0]},),
+        temporal_weight=0.001,
+        neutral_weight=0.0,
+    )
+    ball_solver = SomaIKRetargeter(ball_model, ball_profile, ball_pred, ball_ik)
+    target_rot = Rotation.from_rotvec([0.35, -0.45, 0.25]).as_matrix()
+    target_d = mujoco.MjData(ball_model)
+    target_d.qpos[:] = ball_model.qpos0
+    mujoco.mju_mat2Quat(target_d.qpos[7:11], target_rot.reshape(-1))
+    mujoco.mj_kinematics(ball_model, target_d)
+    target_pos = np.array(
+        [
+            target_d.xpos[ball_model.body("torso").id],
+            target_d.xpos[ball_model.body("hand").id],
+        ]
+    )
+    solved_ball, ball_metrics = ball_solver.solve(
+        np.array([np.eye(3), target_rot]), target_pos
+    )
+    assert ball_metrics["success"]
+    assert max(ball_metrics["source_anchor_errors_mm"].values()) < 1e-3
+    # Warm-start with negated quaternion (-q == q) preserves continuity.
+    solved_neg = solved_ball.copy()
+    solved_neg[7:11] *= -1.0
+    _, warm_metrics = ball_solver.solve(
+        np.array([np.eye(3), target_rot]), target_pos, previous=solved_neg
+    )
+    assert max(warm_metrics["source_anchor_errors_mm"].values()) < 1e-3
+
 
 def test_windows_safe_zip_fallback_and_edge_case_validations(tmp_path, monkeypatch):
     # Simulate duplicate default class XML failure inside MjSpec.from_zip while file is open.
@@ -697,9 +764,12 @@ def test_myo_sim_v03_live_models_end_to_end(tmp_path):
     v03_ik = IKConfig.from_json(repo_root / "examples" / "soma_v03_fullbody_ik.json")
     fb = built_fb.model
     fb_couplings = JointCouplings(fb)
+    supported_ik_joints = set(fb_couplings.joints) | set(fb_couplings.ball_joints)
+    assert fb.joint("gh_joint_r").id in fb_couplings.ball_joints
+    assert fb.joint("gh_joint_l").id in fb_couplings.ball_joints
     for guess in v03_ik.initial_guesses:
         for jname in guess:
-            assert fb.joint(jname).id in fb_couplings.joints
+            assert fb.joint(jname).id in supported_ik_joints
     assert physical_parameter_digest(fb) != physical_parameter_digest(
         myo_sim.load_model("myofullbody")
     )
@@ -763,3 +833,551 @@ def test_myo_sim_v03_live_models_end_to_end(tmp_path):
         ]
     )
     assert glb_out.is_file()
+
+    # 7. Verify v0.3 SOMA fullbody JSON configs and skin adaptation on live models.
+    from myosuite_soma.skin_adapt import (
+        Skin,
+        adapt_skin_to_model,
+        attach_skin_to_spec,
+        save_skn,
+        verify_mujoco_skin,
+    )
+
+    sm = myo_sim.load_model("myofullbody_simple")
+    soma_joints = (
+        "Hips",
+        "Spine",
+        "Spine1",
+        "Spine2",
+        "Spine3",
+        "Spine4",
+        "Neck",
+        "Head",
+        "RightShoulder",
+        "RightArm",
+        "RightForeArm",
+        "RightHand",
+        "LeftShoulder",
+        "LeftArm",
+        "LeftForeArm",
+        "LeftHand",
+        "RightUpLeg",
+        "RightLeg",
+        "RightFoot",
+        "RightToeBase",
+        "LeftUpLeg",
+        "LeftLeg",
+        "LeftFoot",
+        "LeftToeBase",
+    )
+    soma_parents = np.array(
+        [
+            -1,
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            3,
+            8,
+            9,
+            10,
+            3,
+            12,
+            13,
+            14,
+            0,
+            16,
+            17,
+            18,
+            0,
+            20,
+            21,
+            22,
+        ]
+    )
+    for cfg_name, mdl in (
+        ("soma_s1_v03_fullbody.json", fb),
+        ("soma_s1_v03_fullbody_simple.json", sm),
+    ):
+        s_cfg = soma.SomaConfig.from_json(repo_root / "examples" / cfg_name)
+        assert s_cfg.rest_qpos.shape == (mdl.nq,)
+        rots = soma.retarget_rotations(
+            s_cfg, mdl, mdl.qpos0[None], soma_joints, soma_parents
+        )
+        assert rots.shape == (1, len(soma_joints), 3, 3)
+
+    fb_rest = mujoco.MjData(fb)
+    fb_rest.qpos[:] = fb.qpos0
+    mujoco.mj_forward(fb, fb_rest)
+    live_bones = [
+        "torso",
+        "head",
+        "lunate_r",
+        "lunate_l",
+        "2proxph_r",
+        "distal_thumb_l",
+    ]
+    live_bids = [fb.body(n).id for n in live_bones]
+    pts = np.array(
+        [
+            [-0.025, 0.20, 1.48],
+            [-0.025, 0.20, 1.58],
+            [-0.025, 0.20, 1.66],
+            [-0.21, 0.19, 0.91],
+            [-0.22, 0.19, 0.80],
+            [0.16, 0.19, 0.78],
+        ],
+        dtype=np.float32,
+    )
+    live_skin = Skin(
+        vert=pts,
+        texcoord=np.zeros((0, 2), dtype=np.float32),
+        face=np.array([[0, 1, 2], [1, 3, 4], [2, 3, 5]], dtype=np.int32),
+        bone_names=live_bones,
+        bindpos=fb_rest.xpos[live_bids].astype(np.float32),
+        bindquat=fb_rest.xquat[live_bids].astype(np.float32),
+        vertid=[
+            np.array([0, 1], dtype=np.int32),
+            np.array([1, 2], dtype=np.int32),
+            np.array([3], dtype=np.int32),
+            np.array([5], dtype=np.int32),
+            np.array([4], dtype=np.int32),
+            np.array([5], dtype=np.int32),
+        ],
+        vertweight=[
+            np.array([1.0, 0.6], dtype=np.float32),
+            np.array([0.4, 1.0], dtype=np.float32),
+            np.array([1.0], dtype=np.float32),
+            np.array([0.3], dtype=np.float32),
+            np.array([1.0], dtype=np.float32),
+            np.array([0.7], dtype=np.float32),
+        ],
+    )
+    adapted_fb, rep_fb = adapt_skin_to_model(live_skin, fb)
+    assert len(rep_fb["cervical_bones_added"]) == 7
+    adapted_sm, rep_sm = adapt_skin_to_model(live_skin, sm, hierarchy_model=fb)
+    assert rep_sm["folded_bones"] == {
+        "2proxph_r": "lunate_r",
+        "distal_thumb_l": "lunate_l",
+    }
+    sm_skn_path = save_skn(adapted_sm, tmp_path / "live_sm.skn")
+    mjv_check = verify_mujoco_skin(sm_skn_path, sm)
+    assert mjv_check["mjv_parity_error_m"] < 1e-6
+    sm_spec = myo_sim.load_spec("myofullbody_simple")
+    attach_skin_to_spec(sm_spec, sm_skn_path)
+    assert sm_spec.compile().nskin == 1
+
+
+def test_skin_adapt_and_soma_config_adaptation_synthetic(tmp_path):
+    from myosuite_soma.skin_adapt import (
+        Skin,
+        SkinPose,
+        adapt_soma_config_dict,
+        export_skin_glb,
+        fold_skin_bones,
+        load_skn,
+        read_skin_glb,
+        save_skn,
+        verify_mujoco_skin,
+    )
+
+    legacy_xml = """
+    <mujoco><compiler angle="radian"/>
+      <worldbody>
+        <body name="Full Body" pos="0 0 1.0">
+          <freejoint name="root"/>
+          <inertial pos="0 0 0" mass="5" diaginertia="0.1 0.1 0.1"/>
+          <body name="sacrum" euler="0 0 0.1">
+            <body name="lumbar5" pos="0 0 0.1">
+              <joint name="flex" type="hinge" axis="0 1 0"/>
+              <inertial pos="0 0 0" mass="2" diaginertia="0.02 0.02 0.02"/>
+              <body name="torso" pos="0 0 0.25">
+                <body name="head" pos="0 0 0.25">
+                  <joint name="neck_pitch" type="hinge" axis="0 1 0"/>
+                  <inertial pos="0 0 0" mass="1" diaginertia="0.01 0.01 0.01"/>
+                </body>
+                <body name="clavicle_r" pos="-0.05 0 0.2" euler="0 0 0">
+                  <joint name="sc_r" type="hinge" axis="1 0 0"/>
+                  <inertial pos="0 0 0" mass="0.5" diaginertia="0.005 0.005 0.005"/>
+                  <body name="humerus_r" pos="-0.12 0 0">
+                    <joint name="gh_r" type="ball"/>
+                    <inertial pos="0 0 0" mass="1" diaginertia="0.01 0.01 0.01"/>
+                    <body name="lunate_r" pos="0 0 -0.4">
+                      <joint name="wrist_r" type="hinge" axis="1 0 0"/>
+                      <inertial pos="0 0 0" mass="0.2" diaginertia="0.002 0.002 0.002"/>
+                      <body name="2proxph_r" pos="0 0 -0.06">
+                        <joint name="mcp2" type="hinge" axis="1 0 0"/>
+                        <inertial pos="0 0 0" mass="0.05" diaginertia="0.001 0.001 0.001"/>
+                        <body name="midph2_r" pos="0 0 -0.03">
+                          <joint name="pip2" type="hinge" axis="1 0 0"/>
+                          <inertial pos="0 0 0" mass="0.03" diaginertia="0.001 0.001 0.001"/>
+                        </body>
+                      </body>
+                    </body>
+                  </body>
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </worldbody>
+    </mujoco>
+    """
+    # v0.3 full synthetic model: head +45mm Z, clavicle_r frame rotated 0.35 rad with
+    # inverse offset on humerus_r so humerus_r world axes stay unchanged at qpos0 while
+    # shifting (+18, +22, -14) mm, midph2_r aliased to 2midph_r, plus 7 cervical bodies.
+    cerv_bodies = ""
+    close_cerv = ""
+    for idx in range(7, 0, -1):
+        cerv_bodies += (
+            f'<body name="myohead_cerv{idx}" pos="0 0 0.03">'
+            f'<joint name="c{idx}_j" type="hinge" axis="0 1 0"/>'
+            '<inertial pos="0 0 0" mass="0.1" diaginertia="0.001 0.001 0.001"/>'
+        )
+        close_cerv += "</body>"
+
+    clav_rot = Rotation.from_euler("xyz", [0.2, -0.25, 0.15])
+    clav_q = clav_rot.as_quat(scalar_first=True)
+    clav_inv_q = clav_rot.inv().as_quat(scalar_first=True)
+    hum_local = clav_rot.inv().apply(np.array([-0.12 + 0.018, 0.022, -0.014]))
+
+    v03_full_xml = f"""
+    <mujoco><compiler angle="radian"/>
+      <worldbody>
+        <body name="Full Body" pos="0 0 1.0">
+          <freejoint name="root"/>
+          <inertial pos="0 0 0" mass="5" diaginertia="0.1 0.1 0.1"/>
+          <body name="sacrum" euler="0 0 0.1">
+            <body name="lumbar5" pos="0 0 0.1">
+              <joint name="flex" type="hinge" axis="0 1 0" ref="0.05"/>
+              <inertial pos="0 0 0" mass="2" diaginertia="0.02 0.02 0.02"/>
+              <body name="torso" pos="0 0 0.25">
+                <body name="cervical_spine" pos="0 0 0.06"/>
+                {cerv_bodies}
+                <body name="head" pos="0 0 0.085">
+                  <joint name="neck_pitch" type="hinge" axis="0 1 0"/>
+                  <inertial pos="0 0 0" mass="1" diaginertia="0.01 0.01 0.01"/>
+                </body>
+                {close_cerv}
+                <body name="clavicle_r" pos="-0.05 0 0.2" quat="{' '.join(map(str, clav_q))}">
+                  <joint name="sc_r" type="hinge" axis="1 0 0"/>
+                  <inertial pos="0 0 0" mass="0.5" diaginertia="0.005 0.005 0.005"/>
+                  <body name="humerus_r" pos="{' '.join(map(str, hum_local))}" quat="{' '.join(map(str, clav_inv_q))}">
+                    <joint name="gh_r" type="ball"/>
+                    <inertial pos="0 0 0" mass="1" diaginertia="0.01 0.01 0.01"/>
+                    <body name="lunate_r" pos="0 0 -0.4">
+                      <joint name="wrist_r" type="hinge" axis="1 0 0"/>
+                      <inertial pos="0 0 0" mass="0.2" diaginertia="0.002 0.002 0.002"/>
+                      <body name="2proxph_r" pos="0 0 -0.06">
+                        <joint name="mcp2" type="hinge" axis="1 0 0"/>
+                        <inertial pos="0 0 0" mass="0.05" diaginertia="0.001 0.001 0.001"/>
+                        <body name="2midph_r" pos="0 0 -0.03">
+                          <joint name="pip2" type="hinge" axis="1 0 0"/>
+                          <inertial pos="0 0 0" mass="0.03" diaginertia="0.001 0.001 0.001"/>
+                        </body>
+                      </body>
+                    </body>
+                  </body>
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </worldbody>
+    </mujoco>
+    """
+    v03_simple_xml = f"""
+    <mujoco><compiler angle="radian"/>
+      <worldbody>
+        <body name="Full Body" pos="0 0 1.0">
+          <freejoint name="root"/>
+          <inertial pos="0 0 0" mass="5" diaginertia="0.1 0.1 0.1"/>
+          <body name="sacrum" euler="0 0 0.1">
+            <body name="lumbar5" pos="0 0 0.1">
+              <joint name="flex" type="hinge" axis="0 1 0" ref="0.05"/>
+              <inertial pos="0 0 0" mass="2" diaginertia="0.02 0.02 0.02"/>
+              <body name="torso" pos="0 0 0.25">
+                <body name="head" pos="0 0 0.295">
+                  <inertial pos="0 0 0" mass="1" diaginertia="0.01 0.01 0.01"/>
+                </body>
+                <body name="clavicle_r" pos="-0.05 0 0.2" quat="{' '.join(map(str, clav_q))}">
+                  <joint name="sc_r" type="hinge" axis="1 0 0"/>
+                  <inertial pos="0 0 0" mass="0.5" diaginertia="0.005 0.005 0.005"/>
+                  <body name="humerus_r" pos="{' '.join(map(str, hum_local))}" quat="{' '.join(map(str, clav_inv_q))}">
+                    <joint name="gh_r" type="ball"/>
+                    <inertial pos="0 0 0" mass="1" diaginertia="0.01 0.01 0.01"/>
+                    <body name="lunate_r" pos="0 0 -0.4">
+                      <joint name="wrist_r" type="hinge" axis="1 0 0"/>
+                      <inertial pos="0 0 0" mass="0.2" diaginertia="0.002 0.002 0.002"/>
+                    </body>
+                  </body>
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </worldbody>
+    </mujoco>
+    """
+    m_leg = mujoco.MjModel.from_xml_string(legacy_xml)
+    m_full = mujoco.MjModel.from_xml_string(v03_full_xml)
+    m_simp = mujoco.MjModel.from_xml_string(v03_simple_xml)
+
+    full_xml_path = tmp_path / "v03_full.xml"
+    simp_xml_path = tmp_path / "v03_simple.xml"
+    full_xml_path.write_text(v03_full_xml, encoding="utf-8")
+    simp_xml_path.write_text(v03_simple_xml, encoding="utf-8")
+
+    d_leg = mujoco.MjData(m_leg)
+    d_leg.qpos[:] = m_leg.qpos0
+    mujoco.mj_forward(m_leg, d_leg)
+
+    bone_names = [
+        "lumbar5",
+        "torso",
+        "head",
+        "clavicle_r",
+        "humerus_r",
+        "lunate_r",
+        "2proxph_r",
+        "midph2_r",
+    ]
+    bids = [m_leg.body(n).id for n in bone_names]
+    # Include a co-located UV-seam vertex pair (vertices 2 and 3 share exact XYZ).
+    verts = np.array(
+        [
+            [0.0, 0.0, 1.10],
+            [0.0, 0.03, 1.35],
+            [0.02, 0.01, 1.48],
+            [0.02, 0.01, 1.48],
+            [0.0, -0.02, 1.62],
+            [-0.06, 0.01, 1.54],
+            [-0.17, 0.0, 1.40],
+            [-0.17, 0.01, 1.08],
+            [-0.18, -0.01, 1.00],
+        ],
+        dtype=np.float32,
+    )
+    uvs = np.array(
+        [
+            [0.1, 0.1],
+            [0.2, 0.2],
+            [0.3, 0.4],
+            [0.8, 0.4],
+            [0.5, 0.9],
+            [0.4, 0.6],
+            [0.6, 0.5],
+            [0.7, 0.3],
+            [0.75, 0.2],
+        ],
+        dtype=np.float32,
+    )
+    faces = np.array(
+        [[0, 1, 2], [1, 3, 4], [2, 5, 4], [5, 6, 7], [6, 8, 7]], dtype=np.int32
+    )
+    src_skin = Skin(
+        vert=verts,
+        texcoord=uvs,
+        face=faces,
+        bone_names=bone_names,
+        bindpos=d_leg.xpos[bids].astype(np.float32),
+        bindquat=d_leg.xquat[bids].astype(np.float32),
+        vertid=[
+            np.array([0], dtype=np.int32),
+            np.array([1, 2, 3], dtype=np.int32),
+            np.array([2, 3, 4], dtype=np.int32),
+            np.array([5], dtype=np.int32),
+            np.array([6], dtype=np.int32),
+            np.array([7], dtype=np.int32),
+            np.array([8], dtype=np.int32),
+            np.array([8], dtype=np.int32),
+        ],
+        vertweight=[
+            np.array([1.0], dtype=np.float32),
+            np.array([1.0, 0.6, 0.6], dtype=np.float32),
+            np.array([0.4, 0.4, 1.0], dtype=np.float32),
+            np.array([1.0], dtype=np.float32),
+            np.array([1.0], dtype=np.float32),
+            np.array([1.0], dtype=np.float32),
+            np.array([0.5], dtype=np.float32),
+            np.array([0.5], dtype=np.float32),
+        ],
+    )
+    src_skn_path = save_skn(src_skin, tmp_path / "legacy.skn")
+    with pytest.raises(ValueError, match="overwrite"):
+        save_skn(src_skin, src_skn_path)
+
+    full_skn = tmp_path / "adapted_full.skn"
+    full_glb = tmp_path / "adapted_full.glb"
+    full_rep = tmp_path / "adapted_full_report.json"
+    cli.main(
+        [
+            "skin",
+            "adapt",
+            "--input",
+            str(src_skn_path),
+            "--model",
+            str(full_xml_path),
+            "--output",
+            str(full_skn),
+            "--glb",
+            str(full_glb),
+            "--report",
+            str(full_rep),
+            "--verify-mujoco",
+        ]
+    )
+    rep_full_data = json.loads(full_rep.read_text(encoding="utf-8"))
+    assert rep_full_data["inverted_faces"] == 0
+    assert rep_full_data["uv_seam_max_split_m"] == 0.0
+    assert len(rep_full_data["cervical_bones_added"]) == 7
+    assert rep_full_data["mjv_parity_error_m"] < 1e-6
+
+    loaded_full = load_skn(full_skn)
+    assert "2midph_r" in loaded_full.bone_names
+    roundtrip_glb = read_skin_glb(full_glb, m_full)
+    np.testing.assert_allclose(roundtrip_glb.vert, loaded_full.vert, atol=1e-6)
+    np.testing.assert_allclose(roundtrip_glb.texcoord, loaded_full.texcoord, atol=1e-6)
+
+    # Posed deformation parity against MuJoCo C mjv_updateSkin (including ball + cervical).
+    posed_q = m_full.qpos0.copy()
+    posed_q[m_full.jnt_qposadr[m_full.joint("c4_j").id]] = 0.2
+    gh_adr = m_full.jnt_qposadr[m_full.joint("gh_r").id]
+    mujoco.mju_quatIntegrate(
+        posed_q[gh_adr : gh_adr + 4], np.array([0.0, 0.35, 0.15]), 1.0
+    )
+    posed_parity = verify_mujoco_skin(full_skn, m_full, qpos=posed_q[None])
+    assert posed_parity["mjv_parity_error_m"] < 1e-6
+    d_posed = mujoco.MjData(m_full)
+    d_posed.qpos[:] = posed_q
+    mujoco.mj_forward(m_full, d_posed)
+    np.testing.assert_allclose(
+        SkinPose.bind(roundtrip_glb, m_full).vertices(d_posed),
+        SkinPose.bind(loaded_full, m_full).vertices(d_posed),
+        atol=1e-6,
+    )
+
+    # Fold cervical + finger bones onto v03_simple via CLI (both from legacy and from full).
+    simp_skn = tmp_path / "adapted_simple.skn"
+    simp_rep = tmp_path / "adapted_simple_report.json"
+    cli.main(
+        [
+            "skin",
+            "adapt",
+            "--input",
+            str(src_skn_path),
+            "--model",
+            str(simp_xml_path),
+            "--hierarchy-model",
+            str(full_xml_path),
+            "--output",
+            str(simp_skn),
+            "--report",
+            str(simp_rep),
+            "--verify-mujoco",
+        ]
+    )
+    rep_simp_data = json.loads(simp_rep.read_text(encoding="utf-8"))
+    assert rep_simp_data["folded_bones"] == {
+        "2proxph_r": "lunate_r",
+        "midph2_r": "lunate_r",
+    }
+    assert rep_simp_data["cervical_bones_added"] == []
+    assert rep_simp_data["mjv_parity_error_m"] < 1e-6
+
+    # Folding an already cervical-split skin onto a rigid-neck model preserves torso+head blend.
+    folded_from_full, fold_map = fold_skin_bones(
+        loaded_full, m_simp, hierarchy_model=m_full
+    )
+    assert "myohead_cerv4" in fold_map
+    assert set(folded_from_full.bone_names) <= {
+        m_simp.body(i).name for i in range(1, m_simp.nbody)
+    }
+
+    # Verify SOMA config adaptation preserves exact world-space segment rotations even when
+    # parent_body (clavicle_r) changes its rest frame and sacrum is inferred from lumbar5!
+    legacy_soma_raw = {
+        "data_root": str(tmp_path),
+        "subject": "S1",
+        "checkpoint": str(tmp_path / "ckpt.pth"),
+        "body_map": {
+            "Hips": {"body": "Full Body", "parent_body": "world"},
+            "Spine1": {"body": "lumbar5", "parent_body": "sacrum"},
+            "RightShoulder": {"body": "clavicle_r", "parent_body": "torso"},
+            "RightArm": {
+                "body": "humerus_r",
+                "parent_body": "clavicle_r",
+                "basis": Rotation.from_euler("xyz", [0.3, -0.4, 0.2])
+                .as_matrix()
+                .tolist(),
+                "rest_rotation": Rotation.from_euler("z", 0.15).as_matrix().tolist(),
+            },
+        },
+        "rest_qpos": m_leg.qpos0.tolist(),
+        "root_body": "Full Body",
+        "anchor_body": "Full Body",
+        "anchor_joint": "Hips",
+    }
+    legacy_cfg_path = tmp_path / "legacy_soma.json"
+    legacy_cfg_path.write_text(json.dumps(legacy_soma_raw), encoding="utf-8")
+    adapted_cfg_path = tmp_path / "adapted_soma.json"
+    cli.main(
+        [
+            "skin",
+            "adapt-soma-config",
+            "--config",
+            str(legacy_cfg_path),
+            "--model",
+            str(full_xml_path),
+            "--source-skin",
+            str(src_skn_path),
+            "--output",
+            str(adapted_cfg_path),
+        ]
+    )
+    leg_cfg = soma.SomaConfig.from_json(legacy_cfg_path)
+    new_cfg = soma.SomaConfig.from_json(adapted_cfg_path)
+    j_names = ("Hips", "Spine1", "RightShoulder", "RightArm")
+    j_parents = np.array([-1, 0, 1, 2])
+
+    # Apply the SAME world-space rotation to humerus_r in both legacy and v0.3 models!
+    q_leg = m_leg.qpos0.copy()
+    q_new = m_full.qpos0.copy()
+    world_arm_rot = Rotation.from_rotvec([0.25, -0.35, 0.4])
+    # Since humerus_r at qpos0 has identical world orientation in m_leg and m_full,
+    # apply the corresponding local ball-joint quaternion in each model.
+    d_full0 = mujoco.MjData(m_full)
+    d_full0.qpos[:] = m_full.qpos0
+    mujoco.mj_kinematics(m_full, d_full0)
+    r_hum0_leg = d_leg.xmat[m_leg.body("humerus_r").id].reshape(3, 3)
+    r_hum0_new = d_full0.xmat[m_full.body("humerus_r").id].reshape(3, 3)
+    np.testing.assert_allclose(r_hum0_leg, r_hum0_new, atol=1e-7)
+
+    local_leg = Rotation.from_matrix(
+        r_hum0_leg.T @ world_arm_rot.as_matrix() @ r_hum0_leg
+    )
+    local_new = Rotation.from_matrix(
+        r_hum0_new.T @ world_arm_rot.as_matrix() @ r_hum0_new
+    )
+    q_leg[m_leg.jnt_qposadr[m_leg.joint("gh_r").id] :][:4] = local_leg.as_quat(
+        scalar_first=True
+    )
+    q_new[m_full.jnt_qposadr[m_full.joint("gh_r").id] :][:4] = local_new.as_quat(
+        scalar_first=True
+    )
+    rot_leg = soma.retarget_rotations(leg_cfg, m_leg, q_leg[None], j_names, j_parents)
+    rot_new = soma.retarget_rotations(new_cfg, m_full, q_new[None], j_names, j_parents)
+    np.testing.assert_allclose(rot_new, rot_leg, atol=1e-6)
+    # Also test adapt_soma_config_dict with explicit source_model.
+    direct_dict = adapt_soma_config_dict(legacy_soma_raw, m_full, source_model=m_leg)
+    np.testing.assert_allclose(
+        direct_dict["body_map"]["RightArm"]["basis"],
+        json.loads(adapted_cfg_path.read_text(encoding="utf-8"))["body_map"][
+            "RightArm"
+        ]["basis"],
+        atol=1e-6,
+    )
+    assert export_skin_glb(loaded_full, m_full, tmp_path / "extra.glb").is_file()

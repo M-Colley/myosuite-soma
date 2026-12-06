@@ -275,13 +275,43 @@ class JointCouplings:
             in (int(mujoco.mjtJoint.mjJNT_HINGE), int(mujoco.mjtJoint.mjJNT_SLIDE))
             and j not in dependent
         ]
-        if not self.joints or not np.all(model.jnt_limited[self.joints]):
+        self.ball_joints = [
+            j
+            for j in range(model.njnt)
+            if int(model.jnt_type[j]) == int(mujoco.mjtJoint.mjJNT_BALL)
+            and j not in dependent
+        ]
+        if (not self.joints and not self.ball_joints) or (
+            self.joints and not np.all(model.jnt_limited[self.joints])
+        ):
             raise ValueError(
                 "Independent scalar joints require explicit compiled limits"
             )
-        self.address = model.jnt_qposadr[self.joints].copy()
-        self.bounds = model.jnt_range[self.joints].T.copy()
-        self._restrict_limits()
+        self.address = np.array(
+            [int(model.jnt_qposadr[j]) for j in self.joints], dtype=int
+        )
+        self.bounds = (
+            model.jnt_range[self.joints].T.copy()
+            if self.joints
+            else np.empty((2, 0), dtype=np.float64)
+        )
+        self.ball_address = np.array(
+            [int(model.jnt_qposadr[j]) for j in self.ball_joints], dtype=int
+        )
+        ball_limits: list[float] = []
+        for j in self.ball_joints:
+            if model.jnt_limited[j]:
+                lim = float(model.jnt_range[j, 1])
+                if not np.isfinite(lim) or lim <= 0.0:
+                    raise ValueError(
+                        f"Ball joint requires a positive finite cone limit: {model.joint(j).name}"
+                    )
+                ball_limits.append(min(lim, float(np.pi)))
+            else:
+                ball_limits.append(float(np.pi))
+        self.ball_max_angle = np.array(ball_limits, dtype=np.float64)
+        if self.joints:
+            self._restrict_limits()
 
     def _restrict_limits(self) -> None:
         expressions = {joint: (joint, Polynomial([0.0, 1.0])) for joint in self.joints}
@@ -392,7 +422,7 @@ class IKConfig:
 
     landmarks: dict[str, JointTarget]
     orientation_weights: dict[str, float]
-    initial_guesses: tuple[dict[str, float], ...] = ()
+    initial_guesses: tuple[dict[str, float | list[float]], ...] = ()
     temporal_weight: float = 0.002
     neutral_weight: float = 0.0005
     max_nfev: int = 45
@@ -474,7 +504,25 @@ class SomaIKRetargeter:
         )[0]
         self.domain = JointCouplings(model)
         self.reference = self.domain.apply(self.reference)
-        self.neutral = self.reference[self.domain.address]
+        self._n_scalar = len(self.domain.joints)
+        self._n_ball = len(self.domain.ball_joints)
+        self._ball_ref_quat = np.array(
+            [
+                self.reference[adr : adr + 4]
+                / np.linalg.norm(self.reference[adr : adr + 4])
+                for adr in self.domain.ball_address
+            ],
+            dtype=np.float64,
+        ).reshape(self._n_ball, 4)
+        ball_box = np.repeat(self.domain.ball_max_angle, 3)
+        self._opt_bounds = (
+            np.hstack([self.domain.bounds, np.vstack([-ball_box, ball_box])])
+            if self._n_ball
+            else self.domain.bounds
+        )
+        self.neutral = np.r_[
+            self.reference[self.domain.address], np.zeros(3 * self._n_ball)
+        ]
         self.data = mujoco.MjData(model)
         self.data.qpos[:] = self.reference
         mujoco.mj_kinematics(model, self.data)
@@ -508,16 +556,31 @@ class SomaIKRetargeter:
             if not isinstance(guess, dict):
                 raise ValueError("IK initial_guesses entries must be JSON objects")
             for name, value in guess.items():
-                if (
-                    isinstance(value, bool)
-                    or not isinstance(value, (int, float))
-                    or not np.isfinite(value)
-                ):
-                    raise ValueError("IK initial guesses must be finite")
                 jid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, name)
-                if jid < 0 or jid not in self.domain.joints:
+                if jid in self.domain.joints:
+                    if (
+                        isinstance(value, bool)
+                        or not isinstance(value, (int, float))
+                        or not np.isfinite(value)
+                    ):
+                        raise ValueError("IK initial guesses must be finite")
+                elif jid in self.domain.ball_joints:
+                    if (
+                        not isinstance(value, (list, tuple, np.ndarray))
+                        or len(value) != 3
+                        or any(
+                            isinstance(v, bool)
+                            or not isinstance(v, (int, float, np.floating, np.integer))
+                            or not np.isfinite(v)
+                            for v in value
+                        )
+                    ):
+                        raise ValueError(
+                            f"Ball-joint IK initial guess requires a finite 3-vector: {name}"
+                        )
+                else:
                     raise ValueError(
-                        f"IK initial guess must name an independent scalar joint: {name}"
+                        f"IK initial guess must name an independent scalar or ball joint: {name}"
                     )
         local = retarget_rotations(
             profile, model, self.reference[None], self.names, self.parents
@@ -622,13 +685,20 @@ class SomaIKRetargeter:
         )
         free_rotation = root_rotation @ self._free_to_root_rot.T
         free_position = root_position - free_rotation @ self._free_to_root_offset
-        prior = (
-            self.neutral
-            if previous is None
-            else _source_poses(self.model, np.asarray(previous)[None], "previous")[
-                0, self.domain.address
-            ]
-        )
+        if previous is None:
+            prior = self.neutral
+        else:
+            prev_pose = _source_poses(
+                self.model, np.asarray(previous)[None], "previous"
+            )[0]
+            ball_prior = np.zeros((self._n_ball, 3), dtype=np.float64)
+            for k, adr in enumerate(self.domain.ball_address):
+                prev_q = prev_pose[adr : adr + 4].copy()
+                prev_q /= np.linalg.norm(prev_q)
+                if float(np.dot(prev_q, self._ball_ref_quat[k])) < 0.0:
+                    prev_q = -prev_q
+                mujoco.mju_subQuat(ball_prior[k], prev_q, self._ball_ref_quat[k])
+            prior = np.r_[prev_pose[self.domain.address], ball_prior.ravel()]
         weights = np.array(list(self.config.orientation_weights.values()))[:, None]
 
         def pose_at(values: np.ndarray) -> np.ndarray:
@@ -638,7 +708,20 @@ class SomaIKRetargeter:
                 pose[self.root_address + 3 : self.root_address + 7],
                 free_rotation.reshape(-1),
             )
-            pose[self.domain.address] = values
+            if self._n_scalar:
+                pose[self.domain.address] = values[: self._n_scalar]
+            if self._n_ball:
+                rvs = values[self._n_scalar :].reshape(self._n_ball, 3)
+                for k, adr in enumerate(self.domain.ball_address):
+                    rv = rvs[k]
+                    norm = float(np.linalg.norm(rv))
+                    max_ang = float(self.domain.ball_max_angle[k])
+                    if norm > max_ang and norm > 0.0:
+                        rv = rv * (max_ang / norm)
+                    q = self._ball_ref_quat[k].copy()
+                    mujoco.mju_quatIntegrate(q, rv, 1.0)
+                    mujoco.mju_normalize4(q)
+                    pose[adr : adr + 4] = q
             return self.domain.apply(pose)
 
         def objective(values: np.ndarray) -> np.ndarray:
@@ -648,9 +731,21 @@ class SomaIKRetargeter:
             angles = Rotation.from_matrix(
                 target_rotation.swapaxes(-1, -2) @ orientation
             ).as_rotvec()
+            cone_excess = (
+                np.maximum(
+                    0.0,
+                    np.linalg.norm(
+                        values[self._n_scalar :].reshape(self._n_ball, 3), axis=1
+                    )
+                    - self.domain.ball_max_angle,
+                )
+                if self._n_ball
+                else np.empty(0, dtype=np.float64)
+            )
             return np.r_[
                 (self._anchors() - desired).ravel(),
                 (weights * angles).ravel(),
+                cone_excess,
                 self.config.temporal_weight * (values - prior),
                 self.config.neutral_weight * (values - self.neutral),
             ]
@@ -660,17 +755,19 @@ class SomaIKRetargeter:
             for guess in self.config.initial_guesses:
                 start = prior.copy()
                 for name, value in guess.items():
-                    if not np.isfinite(value):
-                        raise ValueError("IK initial guesses must be finite")
-                    start[self.domain.joints.index(self.model.joint(name).id)] = value
+                    jid = self.model.joint(name).id
+                    if jid in self.domain.joints:
+                        start[self.domain.joints.index(jid)] = float(value)
+                    else:
+                        bidx = self.domain.ball_joints.index(jid)
+                        offset = self._n_scalar + 3 * bidx
+                        start[offset : offset + 3] = np.asarray(value, dtype=np.float64)
                 starts.append(start)
         fits = [
             least_squares(
                 objective,
-                np.clip(
-                    start, self.domain.bounds[0] + 1e-9, self.domain.bounds[1] - 1e-9
-                ),
-                bounds=self.domain.bounds,
+                np.clip(start, self._opt_bounds[0] + 1e-9, self._opt_bounds[1] - 1e-9),
+                bounds=self._opt_bounds,
                 max_nfev=self.config.max_nfev,
                 ftol=2e-5,
                 xtol=2e-5,
