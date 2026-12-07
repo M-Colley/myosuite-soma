@@ -1381,3 +1381,141 @@ def test_skin_adapt_and_soma_config_adaptation_synthetic(tmp_path):
         atol=1e-6,
     )
     assert export_skin_glb(loaded_full, m_full, tmp_path / "extra.glb").is_file()
+
+
+def _segment_model_xml(articulated: bool) -> str:
+    def hinge(name: str, axis: str) -> str:
+        return f'<joint name="{name}" axis="{axis}"/>' if articulated else ""
+
+    tetra = "0 0 0  0.006 0 0  0 0.006 0  0 0 0.006"
+    return f"""<mujoco><compiler angle="radian"/>
+    <asset>
+      <mesh name="lesser" vertex="{tetra}"/>
+      <mesh name="big" vertex="{tetra}"/>
+    </asset>
+    <worldbody>
+      <body name="lumbar1" pos="0 0 1.2">
+        <joint name="l1" axis="0 1 0"/>
+        <geom size="0.01"/>
+        <body name="lower_chest" pos="0 0 0.03">
+          {hinge("t12", "0 1 0")}
+          <geom size="0.01"/>
+          <body name="mid_chest" pos="0 0 0.15">
+            {hinge("mid", "0 1 0")}
+            <inertial pos="0 0 0" mass="0.1" diaginertia="1e-4 1e-4 1e-4"/>
+            <site name="rib5_front" pos="0 -0.1 -0.045"/>
+            <site name="rib6_front" pos="0.05 -0.08 -0.04"/>
+            <site name="rib5_back" pos="0 0.08 0"/>
+            <site name="rib7_back" pos="0.03 0.07 -0.0025"/>
+          </body>
+          <body name="torso" pos="0 0 0.15">
+            {hinge("t6", "0 1 0")}
+            <geom size="0.01"/>
+          </body>
+        </body>
+      </body>
+      <body name="calcn_r" pos="0 0.2 0.07">
+        <joint name="subtalar" axis="0 1 0"/>
+        <geom size="0.01"/>
+        <body name="forefoot_r" pos="0 -0.05 0.02">
+          {hinge("midtarsal", "1 0 0")}
+          <geom size="0.01"/>
+          <body name="toes_r" pos="0 -0.11 -0.02">
+            {hinge("mtp", "1 0 0")}
+            <geom type="mesh" mesh="lesser" pos="-0.012 -0.045 -0.003"/>
+          </body>
+          <body name="hallux_r" pos="0.03 -0.115 -0.015">
+            {hinge("hallux_mtp", "1 0 0")}
+            <geom size="0.005"/>
+            <body name="hallux_distal_r" pos="0 -0.045 -0.005">
+              {hinge("hallux_ip", "1 0 0")}
+              <geom type="mesh" mesh="big" pos="-0.003 -0.02 -0.003"/>
+            </body>
+          </body>
+        </body>
+      </body>
+    </worldbody>
+    </mujoco>"""
+
+
+def test_skin_adapt_segment_splits_follow_new_bodies(tmp_path):
+    from myosuite_soma.skin_adapt import (
+        Skin,
+        _dense_weights,
+        adapt_skin_to_model,
+        save_skn,
+        verify_mujoco_skin,
+    )
+
+    model = mujoco.MjModel.from_xml_string(_segment_model_xml(True))
+    rigid = mujoco.MjModel.from_xml_string(_segment_model_xml(False))
+    rest = mujoco.MjData(model)
+    mujoco.mj_forward(model, rest)
+    bones = ["calcn_r", "toes_r", "lumbar1", "torso"]
+    ids = [model.body(n).id for n in bones]
+    verts = np.array(
+        [
+            [0.0, 0.22, 0.05],  # heel
+            [0.0, 0.08, 0.08],  # metatarsals, anterior to the midtarsal joint
+            [-0.01, -0.0, 0.07],  # lesser toe tip
+            [0.03, -0.03, 0.065],  # big toe tip
+            [0.0, 0.05, 1.29],  # lower ribs
+            [0.0, 0.0, 1.36],  # rib 5-7 band, on the oblique plane of its sites
+            [0.0, 0.0, 1.50],  # upper chest
+            [0.0, 0.0, 1.15],  # lumbar region below T12/L1
+        ],
+        dtype=np.float32,
+    )
+    skin = Skin(
+        vert=verts,
+        texcoord=np.zeros((0, 2), dtype=np.float32),
+        face=np.array([[0, 1, 2], [1, 2, 3], [4, 5, 6], [4, 6, 7]], dtype=np.int32),
+        bone_names=bones,
+        bindpos=rest.xpos[ids].astype(np.float32),
+        bindquat=rest.xquat[ids].astype(np.float32),
+        vertid=[
+            np.array([0, 1], dtype=np.int32),
+            np.array([2, 3], dtype=np.int32),
+            np.array([4, 7], dtype=np.int32),
+            np.array([4, 5, 6], dtype=np.int32),
+        ],
+        vertweight=[
+            np.array([1.0, 1.0], dtype=np.float32),
+            np.array([1.0, 1.0], dtype=np.float32),
+            np.array([0.5, 1.0], dtype=np.float32),
+            np.array([0.5, 1.0, 1.0], dtype=np.float32),
+        ],
+    )
+    adapted, report = adapt_skin_to_model(skin, model)
+    assert set(report["segment_bones_added"]) == {
+        "forefoot_r",
+        "hallux_r",
+        "hallux_distal_r",
+        "mid_chest",
+        "lower_chest",
+    }
+    assert report["rest_pose_max_error_m"] < 1e-6
+    w = _dense_weights(adapted)
+    col = {n: i for i, n in enumerate(adapted.bone_names)}
+    assert w[0, col["calcn_r"]] > 0.99
+    assert w[1, col["forefoot_r"]] > 0.99
+    assert w[2, col["toes_r"]] > 0.99
+    assert w[3, col["hallux_distal_r"]] > 0.99
+    assert w[4, col["lower_chest"]] > 0.99
+    assert w[5, col["mid_chest"]] > 0.99
+    assert w[6, col["torso"]] > 0.99
+    assert w[7, col["lumbar1"]] > 0.99
+
+    # Posed parity with MuJoCo's own skinning across the new joints.
+    path = save_skn(adapted, tmp_path / "segments.skn")
+    posed = model.qpos0.copy()
+    for jname, value in (("midtarsal", 0.3), ("hallux_mtp", -0.8), ("mid", 0.1)):
+        posed[model.jnt_qposadr[model.joint(jname).id]] = value
+    assert (
+        verify_mujoco_skin(path, model, qpos=posed[None])["mjv_parity_error_m"] < 1e-6
+    )
+
+    # Rigidly attached segments keep the source weights.
+    rigid_skin, rigid_report = adapt_skin_to_model(skin, rigid)
+    assert rigid_report["segment_bones_added"] == {}
+    assert sorted(rigid_skin.bone_names) == sorted(bones)

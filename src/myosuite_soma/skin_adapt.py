@@ -784,6 +784,247 @@ def _split_cervical_weights(
     return updated, new_ids, [target_model.body(cid).name for cid in cerv_ids]
 
 
+# Blend half-widths of the segment splits (metres). The midtarsal blend spans the
+# navicular and cuboid; the interphalangeal blend spans the hallux IP crease; the
+# toe cleft scale softens the boundary between the hallux and the second toe.
+_MIDTARSAL_HALF_WIDTH_M = 0.012
+_HALLUX_IP_HALF_WIDTH_M = 0.006
+_TOE_CLEFT_SCALE_M = 0.002
+_THORACOLUMBAR_HALF_WIDTH_M = 0.025
+_RIB_BAND_RAMP_M = 0.03
+
+
+def _hinge_level(model: mujoco.MjModel, data: mujoco.MjData, body: int) -> float | None:
+    """Height of a body's non-vertical hinge anchors, the level of its joint."""
+    levels = [
+        float(data.xanchor[j, 2])
+        for j in range(
+            int(model.body_jntadr[body]),
+            int(model.body_jntadr[body]) + int(model.body_jntnum[body]),
+        )
+        if abs(float(data.xaxis[j, 2])) < 0.9
+    ]
+    return max(levels) if levels else None
+
+
+def _smoothstep(x: np.ndarray) -> np.ndarray:
+    t = np.clip(x, 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _body_chain(model: mujoco.MjModel, body: int) -> list[int]:
+    chain = [body]
+    while chain[-1] > 0:
+        chain.append(int(model.body_parentid[chain[-1]]))
+    return chain
+
+
+def _moves_relative(model: mujoco.MjModel, a: int, b: int) -> bool:
+    """Whether a joint lies on the kinematic tree path between bodies ``a`` and ``b``."""
+    chain_a = _body_chain(model, a)
+    chain_b = _body_chain(model, b)
+    common = next(x for x in chain_a if x in set(chain_b))
+    path = chain_a[: chain_a.index(common)] + chain_b[: chain_b.index(common)]
+    return any(int(model.body_jntnum[x]) > 0 for x in path)
+
+
+def _first_joint_anchor(
+    model: mujoco.MjModel, data: mujoco.MjData, body: int
+) -> np.ndarray | None:
+    if int(model.body_jntnum[body]) == 0:
+        return None
+    return data.xanchor[int(model.body_jntadr[body])].copy()
+
+
+def _body_mesh_points(
+    model: mujoco.MjModel, data: mujoco.MjData, bodies: Sequence[int]
+) -> np.ndarray:
+    points = []
+    for geom in np.flatnonzero(np.isin(model.geom_bodyid, list(bodies))):
+        if model.geom_type[geom] != mujoco.mjtGeom.mjGEOM_MESH:
+            continue
+        mesh = int(model.geom_dataid[geom])
+        start = int(model.mesh_vertadr[mesh])
+        local = model.mesh_vert[start : start + int(model.mesh_vertnum[mesh])]
+        points.append(
+            local @ data.geom_xmat[geom].reshape(3, 3).T + data.geom_xpos[geom]
+        )
+    return np.vstack(points) if points else np.zeros((0, 3))
+
+
+def _move_weight_fraction(
+    weights: np.ndarray,
+    body_ids: list[int],
+    src: int,
+    dst: int,
+    fraction: np.ndarray,
+) -> tuple[np.ndarray, list[int]]:
+    if dst not in body_ids:
+        weights = np.hstack([weights, np.zeros((len(weights), 1))])
+        body_ids = [*body_ids, dst]
+    src_col, dst_col = body_ids.index(src), body_ids.index(dst)
+    moved = weights[:, src_col] * np.clip(fraction, 0.0, 1.0)
+    weights = weights.copy()
+    weights[:, src_col] -= moved
+    weights[:, dst_col] += moved
+    return weights, body_ids
+
+
+def _split_segment_weights(
+    weights: np.ndarray,
+    body_ids: list[int],
+    vertices: np.ndarray,
+    model: mujoco.MjModel,
+    rest: mujoco.MjData,
+) -> tuple[np.ndarray, list[int], dict[str, str]]:
+    """Give articulated foot and chest segments their share of the parent weights.
+
+    Each rule moves part of an existing bone's weight onto a body that the skin
+    does not bind yet, only where that body moves relative to the source bone.
+    The fractions depend on rest positions only, so UV-seam duplicates stay equal.
+    """
+    pts = np.asarray(vertices, dtype=np.float64)
+    added: dict[str, str] = {}
+
+    def body(name: str) -> int:
+        return mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, name)
+
+    def usable(src: int, dst: int) -> bool:
+        return (
+            src > 0
+            and dst > 0
+            and src in body_ids
+            and dst not in body_ids
+            and _moves_relative(model, src, dst)
+        )
+
+    def axial_fraction(
+        anchor: np.ndarray, distal: np.ndarray, half_width: float
+    ) -> np.ndarray:
+        axis = distal - anchor
+        axis /= max(float(np.linalg.norm(axis)), 1e-12)
+        t = (pts - anchor) @ axis
+        return _smoothstep((t + half_width) / (2.0 * half_width))
+
+    for side in ("r", "l"):
+        calcn, forefoot = body(f"calcn_{side}"), body(f"forefoot_{side}")
+        toes, hallux = body(f"toes_{side}"), body(f"hallux_{side}")
+        hallux_distal = body(f"hallux_distal_{side}")
+
+        # calcn -> forefoot, blended across the midtarsal (Chopart) joint centre.
+        if usable(calcn, forefoot) and toes > 0:
+            chopart = _first_joint_anchor(model, rest, forefoot)
+            mtp = _first_joint_anchor(model, rest, toes)
+            if chopart is not None and mtp is not None:
+                frac = axial_fraction(chopart, mtp, _MIDTARSAL_HALF_WIDTH_M)
+                weights, body_ids = _move_weight_fraction(
+                    weights, body_ids, calcn, forefoot, frac
+                )
+                added[model.body(forefoot).name] = (
+                    f"{model.body(calcn).name} across the midtarsal joint"
+                )
+
+        # toes -> hallux for the big toe, by the nearer of the two toe skeletons.
+        if usable(toes, hallux):
+            big = _body_mesh_points(
+                model, rest, [b for b in (hallux, hallux_distal) if b > 0]
+            )
+            lesser = _body_mesh_points(model, rest, [toes])
+            if len(big) and len(lesser):
+                d_big = cKDTree(big).query(pts)[0]
+                d_lesser = cKDTree(lesser).query(pts)[0]
+                frac = 1.0 / (
+                    1.0
+                    + np.exp(-np.clip((d_lesser - d_big) / _TOE_CLEFT_SCALE_M, -50, 50))
+                )
+                weights, body_ids = _move_weight_fraction(
+                    weights, body_ids, toes, hallux, frac
+                )
+                added[model.body(hallux).name] = (
+                    f"{model.body(toes).name} for the big toe"
+                )
+
+        # hallux -> hallux_distal, blended across the interphalangeal joint.
+        if usable(hallux, hallux_distal):
+            hallux_mtp = _first_joint_anchor(model, rest, hallux)
+            hallux_ip = _first_joint_anchor(model, rest, hallux_distal)
+            if hallux_mtp is not None and hallux_ip is not None:
+                frac = axial_fraction(
+                    hallux_ip, 2.0 * hallux_ip - hallux_mtp, _HALLUX_IP_HALF_WIDTH_M
+                )
+                weights, body_ids = _move_weight_fraction(
+                    weights, body_ids, hallux, hallux_distal, frac
+                )
+                added[model.body(hallux_distal).name] = (
+                    f"{model.body(hallux).name} across the interphalangeal joint"
+                )
+
+    # torso -> lower_chest / mid_chest / torso along the thorax. mid_chest
+    # carries the rib 5-7 attachment sites; lower_chest carries T7-T12 and the
+    # lower ribs.
+    torso, mid_chest, lower_chest = (
+        body("torso"),
+        body("mid_chest"),
+        body("lower_chest"),
+    )
+    sites = np.flatnonzero(model.site_bodyid == mid_chest) if mid_chest > 0 else []
+    if usable(torso, mid_chest) and len(sites):
+        split_lower = lower_chest > 0 and usable(torso, lower_chest)
+        # Lumbar weights above the thoracolumbar joint belong to the thorax once
+        # the thorax articulates: the lumbar vertebrae end at T12/L1.
+        level = _hinge_level(model, rest, lower_chest) if split_lower else None
+        if level is not None:
+            lumbar = [b for b in body_ids if model.body(b).name.startswith("lumbar")]
+            for src in lumbar:
+                if not _moves_relative(model, src, lower_chest):
+                    continue
+                frac = _smoothstep(
+                    (pts[:, 2] - (level - _THORACOLUMBAR_HALF_WIDTH_M))
+                    / (2.0 * _THORACOLUMBAR_HALF_WIDTH_M)
+                )
+                weights, body_ids = _move_weight_fraction(
+                    weights, body_ids, src, torso, frac
+                )
+            if lumbar:
+                added["lower_chest"] = "torso and lumbar weights above T12/L1"
+        # The rib 5-7 band is an oblique slab: the ribs descend anteriorly. Fit
+        # z = c0 + c1 x + c2 y through the mid_chest sites; the residual range is
+        # the band and lower_chest / torso take over within one ramp width.
+        site_pos = rest.site_xpos[sites]
+        design = np.c_[np.ones(len(site_pos)), site_pos[:, :2]]
+        coef = np.linalg.lstsq(design, site_pos[:, 2], rcond=None)[0]
+        residual = site_pos[:, 2] - design @ coef
+        s_lo, s_hi = float(residual.min()), float(residual.max())
+        height = pts[:, 2] - np.c_[np.ones(len(pts)), pts[:, :2]] @ coef
+        above_lower = _smoothstep(
+            (height - (s_lo - _RIB_BAND_RAMP_M)) / _RIB_BAND_RAMP_M
+        )
+        above_band = _smoothstep((height - s_hi) / _RIB_BAND_RAMP_M)
+        mid_share = above_lower * (1.0 - above_band)
+        lower_share = 1.0 - above_lower
+        if not split_lower:
+            mid_share = mid_share + lower_share
+        src_col = body_ids.index(torso)
+        original = weights[:, src_col].copy()
+        weights, body_ids = _move_weight_fraction(
+            weights, body_ids, torso, mid_chest, mid_share
+        )
+        added["mid_chest"] = "torso for the rib 5-7 band"
+        if split_lower:
+            remaining = weights[:, body_ids.index(torso)]
+            lower_fraction = np.divide(
+                original * lower_share,
+                remaining,
+                out=np.zeros_like(remaining),
+                where=remaining > 1e-12,
+            )
+            weights, body_ids = _move_weight_fraction(
+                weights, body_ids, torso, lower_chest, lower_fraction
+            )
+            added.setdefault("lower_chest", "torso below the rib 5-7 band")
+    return weights, body_ids, added
+
+
 def adapt_skin_to_model(
     skin: Skin,
     target_model: mujoco.MjModel,
@@ -791,6 +1032,7 @@ def adapt_skin_to_model(
     hierarchy_model: mujoco.MjModel | None = None,
     support_radius_m: float = 0.105,
     split_cervical: bool = True,
+    split_segments: bool = True,
 ) -> tuple[Skin, dict[str, Any]]:
     """Adapt ``skin`` rest vertices, bone bindings, and weights to ``target_model``.
 
@@ -874,6 +1116,11 @@ def adapt_skin_to_model(
         folded_dense, folded_ids, cervical_added = _split_cervical_weights(
             folded_dense, folded_ids, target_model, target_rest
         )
+    segments_added: dict[str, str] = {}
+    if split_segments:
+        folded_dense, folded_ids, segments_added = _split_segment_weights(
+            folded_dense, folded_ids, warped_vert, target_model, target_rest
+        )
 
     vertid, vertweight, active = _sparse_weights(folded_dense)
     active_ids = [folded_ids[col] for col in active]
@@ -916,6 +1163,7 @@ def adapt_skin_to_model(
         "support_radius_m": float(support_radius_m),
         "folded_bones": folded_map,
         "cervical_bones_added": cervical_added,
+        "segment_bones_added": segments_added,
         "max_displacement_m": float(np.max(np.linalg.norm(smooth_disp, axis=1))),
         "min_normal_cosine": float(np.min(cos_sim)),
         "inverted_faces": int(np.sum(cos_sim <= 0.0)),
@@ -1317,6 +1565,11 @@ def main(argv: list[str] | None = None) -> None:
         help="Keep neck weights on torso/head without splitting across myohead_cerv7..1",
     )
     adapt.add_argument(
+        "--no-segment-split",
+        action="store_true",
+        help="Skip the forefoot, hallux, and chest band weight splits",
+    )
+    adapt.add_argument(
         "--verify-mujoco",
         action="store_true",
         help="Compile output .skn via MuJoCo C loader and check mjv_updateSkin parity",
@@ -1380,6 +1633,7 @@ def main(argv: list[str] | None = None) -> None:
                 hierarchy_model=hier_model,
                 support_radius_m=args.support_radius,
                 split_cervical=not args.no_cervical_split,
+                split_segments=not args.no_segment_split,
             )
             out_skn = save_skn(adapted, args.output, overwrite=args.overwrite)
             report["output_skn"] = str(out_skn)

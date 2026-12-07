@@ -33,7 +33,7 @@ myosuite-soma export-glb rigged --config examples/soma_s1_v03_fullbody.json --my
 myosuite-soma export-glb rigged --config examples/soma_s1_v03_fullbody_simple.json --myo-sim myofullbody_simple local-assets/s1-v03-simple-skin.glb
 ```
 
-You can also adapt an existing MuJoCo `.skn` or rigged `.glb` visual skin directly to `myo_sim` v0.3 models without SOMA release assets. Consequently, the `skin adapt` command warps rest vertices with a 3D Wendland kernel, folds welded hand bones onto `lunate_r` and `lunate_l` for `myofullbody_simple`, splits neck weights across `myohead_cerv7` through `myohead_cerv1` for `myofullbody`, and verifies native MuJoCo `mjv_updateSkin` parity:
+You can also adapt an existing MuJoCo `.skn` or rigged `.glb` visual skin directly to `myo_sim` v0.3 models without SOMA release assets. Consequently, the `skin adapt` command warps rest vertices with a 3D Wendland kernel, folds welded hand bones onto `lunate_r` and `lunate_l` for `myofullbody_simple`, splits neck weights across `myohead_cerv7` through `myohead_cerv1` for `myofullbody`, and verifies native MuJoCo `mjv_updateSkin` parity. It also gives articulated segments that the source skin does not bind their share of the parent weights: `calcn` to `forefoot` across the midtarsal joint, `toes` to `hallux` for the big toe, `hallux` to `hallux_distal` across the interphalangeal joint, and the thorax into `lower_chest`, an oblique rib 5-7 band on `mid_chest`, and `torso`. Each split applies only where the new body moves relative to its source bone, and `--no-segment-split` disables them:
 
 ```sh
 myosuite-soma skin adapt --input path/to/myofullbody.skn --myo-sim myofullbody --output local-assets/v03-skins/myofullbody.skn --glb local-assets/v03-skins/myofullbody.glb --verify-mujoco
