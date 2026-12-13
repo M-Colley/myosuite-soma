@@ -17,6 +17,8 @@ from typing import Any
 
 import mujoco
 import numpy as np
+from scipy import sparse
+from scipy.sparse.csgraph import dijkstra
 from scipy.spatial import cKDTree
 
 from myosuite_soma.glb import _TO_GLTF, export_rigged_glb
@@ -786,12 +788,19 @@ def _split_cervical_weights(
 
 # Blend half-widths of the segment splits (metres). The midtarsal blend spans the
 # navicular and cuboid; the interphalangeal blend spans the hallux IP crease; the
-# toe cleft scale softens the boundary between the hallux and the second toe.
+# geodesic toe-cleft scale separates hallux from lesser toes along the skin surface
+# (preventing LBS shrinkage across the interdigital web), with a Euclidean fallback
+# for disconnected meshes. When lower_chest, mid_chest, and torso all carry visual
+# bone meshes, thoracic weights follow a 3D bone-mesh softmax (_CHEST_MESH_SIGMA_M).
 _MIDTARSAL_HALF_WIDTH_M = 0.012
 _HALLUX_IP_HALF_WIDTH_M = 0.006
 _TOE_CLEFT_SCALE_M = 0.002
+_TOE_GEODESIC_SCALE_M = 0.0005
+_TOE_SEED_RADIUS_M = 0.008
+_TOE_SEED_MARGIN_M = 0.004
 _THORACOLUMBAR_HALF_WIDTH_M = 0.025
 _RIB_BAND_RAMP_M = 0.03
+_CHEST_MESH_SIGMA_M = 0.012
 
 
 def _hinge_level(model: mujoco.MjModel, data: mujoco.MjData, body: int) -> float | None:
@@ -837,11 +846,20 @@ def _first_joint_anchor(
 
 
 def _body_mesh_points(
-    model: mujoco.MjModel, data: mujoco.MjData, bodies: Sequence[int]
+    model: mujoco.MjModel,
+    data: mujoco.MjData,
+    bodies: Sequence[int],
+    *,
+    visual_group_only: bool = False,
+    skip_emblem: bool = True,
 ) -> np.ndarray:
     points = []
     for geom in np.flatnonzero(np.isin(model.geom_bodyid, list(bodies))):
         if model.geom_type[geom] != mujoco.mjtGeom.mjGEOM_MESH:
+            continue
+        if visual_group_only and int(model.geom_group[geom]) != 0:
+            continue
+        if skip_emblem and "emblem" in (model.geom(int(geom)).name or "").lower():
             continue
         mesh = int(model.geom_dataid[geom])
         start = int(model.mesh_vertadr[mesh])
@@ -850,6 +868,30 @@ def _body_mesh_points(
             local @ data.geom_xmat[geom].reshape(3, 3).T + data.geom_xpos[geom]
         )
     return np.vstack(points) if points else np.zeros((0, 3))
+
+
+def _welded_surface_graph(
+    pts: np.ndarray, faces: np.ndarray
+) -> tuple[sparse.csr_matrix, np.ndarray, np.ndarray]:
+    """Build an undirected edge-length graph on unique 3D vertex positions.
+
+    Welding co-located UV-seam vertices ensures geodesic distances stay identical
+    across UV boundaries.
+    """
+    _, inv = np.unique(pts.round(6), axis=0, return_inverse=True)
+    n_unique = int(inv.max()) + 1
+    unique_pts = np.zeros((n_unique, 3), dtype=np.float64)
+    unique_pts[inv] = pts
+    tri = inv[np.asarray(faces, dtype=np.int64)]
+    edges = np.vstack([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]])
+    undirected = np.vstack([edges, edges[:, ::-1]])
+    lengths = np.linalg.norm(
+        unique_pts[undirected[:, 0]] - unique_pts[undirected[:, 1]], axis=1
+    )
+    graph = sparse.csr_matrix(
+        (lengths, (undirected[:, 0], undirected[:, 1])), shape=(n_unique, n_unique)
+    )
+    return graph, unique_pts, inv
 
 
 def _move_weight_fraction(
@@ -874,6 +916,7 @@ def _split_segment_weights(
     weights: np.ndarray,
     body_ids: list[int],
     vertices: np.ndarray,
+    faces: np.ndarray,
     model: mujoco.MjModel,
     rest: mujoco.MjData,
 ) -> tuple[np.ndarray, list[int], dict[str, str]]:
@@ -881,10 +924,12 @@ def _split_segment_weights(
 
     Each rule moves part of an existing bone's weight onto a body that the skin
     does not bind yet, only where that body moves relative to the source bone.
-    The fractions depend on rest positions only, so UV-seam duplicates stay equal.
+    The fractions depend on rest positions (and welded surface topology) only,
+    so co-located UV-seam duplicates always receive identical weights.
     """
     pts = np.asarray(vertices, dtype=np.float64)
     added: dict[str, str] = {}
+    surface_cache: tuple[sparse.csr_matrix, np.ndarray, np.ndarray] | None = None
 
     def body(name: str) -> int:
         return mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, name)
@@ -924,24 +969,63 @@ def _split_segment_weights(
                     f"{model.body(calcn).name} across the midtarsal joint"
                 )
 
-        # toes -> hallux for the big toe, by the nearer of the two toe skeletons.
+        # toes -> hallux for the big toe, preferring surface geodesic distance on
+        # the welded skin mesh so the cleft does not jump across the air gap
+        # between the big toe and the second toe.
         if usable(toes, hallux):
             big = _body_mesh_points(
                 model, rest, [b for b in (hallux, hallux_distal) if b > 0]
             )
             lesser = _body_mesh_points(model, rest, [toes])
             if len(big) and len(lesser):
+                if surface_cache is None and len(faces):
+                    surface_cache = _welded_surface_graph(pts, faces)
                 d_big = cKDTree(big).query(pts)[0]
                 d_lesser = cKDTree(lesser).query(pts)[0]
                 frac = 1.0 / (
                     1.0
                     + np.exp(-np.clip((d_lesser - d_big) / _TOE_CLEFT_SCALE_M, -50, 50))
                 )
+                method = "euclidean"
+                if surface_cache is not None:
+                    graph, u_pts, inv = surface_cache
+                    du_big = cKDTree(big).query(u_pts)[0]
+                    du_les = cKDTree(lesser).query(u_pts)[0]
+                    u_toes = np.zeros(len(u_pts), dtype=np.float64)
+                    np.maximum.at(u_toes, inv, weights[:, body_ids.index(toes)])
+                    big_seeds = np.flatnonzero(
+                        (u_toes > 0.5)
+                        & (du_big < _TOE_SEED_RADIUS_M)
+                        & (du_big + _TOE_SEED_MARGIN_M < du_les)
+                    )
+                    les_seeds = np.flatnonzero(
+                        (u_toes > 0.5)
+                        & (du_les < _TOE_SEED_RADIUS_M)
+                        & (du_les + _TOE_SEED_MARGIN_M < du_big)
+                    )
+                    if len(big_seeds) and len(les_seeds):
+                        g_big = dijkstra(
+                            graph, directed=False, indices=big_seeds, min_only=True
+                        )
+                        g_les = dijkstra(
+                            graph, directed=False, indices=les_seeds, min_only=True
+                        )
+                        reachable = np.isfinite(g_big[inv]) & np.isfinite(g_les[inv])
+                        if np.any(reachable):
+                            geo_diff = g_les[inv[reachable]] - g_big[inv[reachable]]
+                            frac = frac.copy()
+                            frac[reachable] = 1.0 / (
+                                1.0
+                                + np.exp(
+                                    -np.clip(geo_diff / _TOE_GEODESIC_SCALE_M, -50, 50)
+                                )
+                            )
+                            method = "surface geodesic"
                 weights, body_ids = _move_weight_fraction(
                     weights, body_ids, toes, hallux, frac
                 )
                 added[model.body(hallux).name] = (
-                    f"{model.body(toes).name} for the big toe"
+                    f"{model.body(toes).name} for the big toe ({method})"
                 )
 
         # hallux -> hallux_distal, blended across the interphalangeal joint.
@@ -959,16 +1043,23 @@ def _split_segment_weights(
                     f"{model.body(hallux).name} across the interphalangeal joint"
                 )
 
-    # torso -> lower_chest / mid_chest / torso along the thorax. mid_chest
-    # carries the rib 5-7 attachment sites; lower_chest carries T7-T12 and the
-    # lower ribs.
+    # torso -> lower_chest / mid_chest / torso along the thorax. When all three
+    # chest bodies carry visual bone meshes (e.g. lower_chest_ribs, mid_chest_ribs,
+    # and upper ribcage/vertebrae), distribute thorax weights by 3D bone-mesh
+    # distance softmax. Otherwise fall back to an oblique plane fitted to the
+    # mid_chest rib 5-7 attachment sites.
     torso, mid_chest, lower_chest = (
         body("torso"),
         body("mid_chest"),
         body("lower_chest"),
     )
     sites = np.flatnonzero(model.site_bodyid == mid_chest) if mid_chest > 0 else []
-    if usable(torso, mid_chest) and len(sites):
+    mid_mesh = (
+        _body_mesh_points(model, rest, [mid_chest], visual_group_only=True)
+        if mid_chest > 0
+        else np.zeros((0, 3))
+    )
+    if usable(torso, mid_chest) and (len(mid_mesh) or len(sites)):
         split_lower = lower_chest > 0 and usable(torso, lower_chest)
         # Lumbar weights above the thoracolumbar joint belong to the thorax once
         # the thorax articulates: the lumbar vertebrae end at T12/L1.
@@ -987,29 +1078,64 @@ def _split_segment_weights(
                 )
             if lumbar:
                 added["lower_chest"] = "torso and lumbar weights above T12/L1"
-        # The rib 5-7 band is an oblique slab: the ribs descend anteriorly. Fit
-        # z = c0 + c1 x + c2 y through the mid_chest sites; the residual range is
-        # the band and lower_chest / torso take over within one ramp width.
-        site_pos = rest.site_xpos[sites]
-        design = np.c_[np.ones(len(site_pos)), site_pos[:, :2]]
-        coef = np.linalg.lstsq(design, site_pos[:, 2], rcond=None)[0]
-        residual = site_pos[:, 2] - design @ coef
-        s_lo, s_hi = float(residual.min()), float(residual.max())
-        height = pts[:, 2] - np.c_[np.ones(len(pts)), pts[:, :2]] @ coef
-        above_lower = _smoothstep(
-            (height - (s_lo - _RIB_BAND_RAMP_M)) / _RIB_BAND_RAMP_M
+
+        low_mesh = (
+            _body_mesh_points(model, rest, [lower_chest], visual_group_only=True)
+            if split_lower
+            else np.zeros((0, 3))
         )
-        above_band = _smoothstep((height - s_hi) / _RIB_BAND_RAMP_M)
-        mid_share = above_lower * (1.0 - above_band)
-        lower_share = 1.0 - above_lower
-        if not split_lower:
-            mid_share = mid_share + lower_share
+        up_mesh = _body_mesh_points(model, rest, [torso], visual_group_only=True)
+        if split_lower and len(low_mesh) and len(mid_mesh) and len(up_mesh):
+            dists = np.column_stack(
+                [
+                    cKDTree(low_mesh).query(pts)[0],
+                    cKDTree(mid_mesh).query(pts)[0],
+                    cKDTree(up_mesh).query(pts)[0],
+                ]
+            )
+            logits = -dists / _CHEST_MESH_SIGMA_M
+            logits -= logits.max(axis=1, keepdims=True)
+            probs = np.exp(logits)
+            probs /= probs.sum(axis=1, keepdims=True)
+            lower_share, mid_share = probs[:, 0], probs[:, 1]
+            mid_reason = "torso via 3D chest bone-mesh distance"
+        elif len(sites):
+            # Fallback when mid_chest carries sites only: fit z = c0 + c1 x + c2 y
+            # through the mid_chest rib 5-7 sites.
+            site_pos = rest.site_xpos[sites]
+            design = np.c_[np.ones(len(site_pos)), site_pos[:, :2]]
+            coef = np.linalg.lstsq(design, site_pos[:, 2], rcond=None)[0]
+            residual = site_pos[:, 2] - design @ coef
+            s_lo, s_hi = float(residual.min()), float(residual.max())
+            height = pts[:, 2] - np.c_[np.ones(len(pts)), pts[:, :2]] @ coef
+            above_lower = _smoothstep(
+                (height - (s_lo - _RIB_BAND_RAMP_M)) / _RIB_BAND_RAMP_M
+            )
+            above_band = _smoothstep((height - s_hi) / _RIB_BAND_RAMP_M)
+            mid_share = above_lower * (1.0 - above_band)
+            lower_share = 1.0 - above_lower
+            if not split_lower:
+                mid_share = mid_share + lower_share
+            mid_reason = "torso for the rib 5-7 band"
+        else:
+            d_mid = cKDTree(mid_mesh).query(pts)[0]
+            d_up = (
+                cKDTree(up_mesh).query(pts)[0]
+                if len(up_mesh)
+                else np.full(len(pts), np.inf)
+            )
+            mid_share = 1.0 / (
+                1.0 + np.exp(-np.clip((d_up - d_mid) / _CHEST_MESH_SIGMA_M, -50, 50))
+            )
+            lower_share = np.zeros(len(pts), dtype=np.float64)
+            mid_reason = "torso via 3D chest bone-mesh distance"
+
         src_col = body_ids.index(torso)
         original = weights[:, src_col].copy()
         weights, body_ids = _move_weight_fraction(
             weights, body_ids, torso, mid_chest, mid_share
         )
-        added["mid_chest"] = "torso for the rib 5-7 band"
+        added["mid_chest"] = mid_reason
         if split_lower:
             remaining = weights[:, body_ids.index(torso)]
             lower_fraction = np.divide(
@@ -1119,7 +1245,7 @@ def adapt_skin_to_model(
     segments_added: dict[str, str] = {}
     if split_segments:
         folded_dense, folded_ids, segments_added = _split_segment_weights(
-            folded_dense, folded_ids, warped_vert, target_model, target_rest
+            folded_dense, folded_ids, warped_vert, skin.face, target_model, target_rest
         )
 
     vertid, vertweight, active = _sparse_weights(folded_dense)

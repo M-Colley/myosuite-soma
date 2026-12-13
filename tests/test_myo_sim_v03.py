@@ -1519,3 +1519,113 @@ def test_skin_adapt_segment_splits_follow_new_bodies(tmp_path):
     rigid_skin, rigid_report = adapt_skin_to_model(skin, rigid)
     assert rigid_report["segment_bones_added"] == {}
     assert sorted(rigid_skin.bone_names) == sorted(bones)
+
+    # 3D chest bone-mesh softmax (when lower_chest, mid_chest, and torso all carry
+    # visual bone meshes) and surface-geodesic hallux cleft separation (preventing
+    # air-gap bleed between the big toe and second toe).
+    tetra = "0 0 0  0.004 0 0  0 0.004 0  0 0 0.004"
+    mesh_xml = f"""<mujoco><compiler angle="radian"/>
+    <asset>
+      <mesh name="low_rib" vertex="{tetra}"/>
+      <mesh name="mid_rib" vertex="{tetra}"/>
+      <mesh name="up_rib" vertex="{tetra}"/>
+      <mesh name="emblem" vertex="{tetra}"/>
+      <mesh name="lesser" vertex="{tetra}"/>
+      <mesh name="big" vertex="{tetra}"/>
+    </asset>
+    <worldbody>
+      <body name="lumbar1" pos="0 0 1.2">
+        <joint name="l1" axis="0 1 0"/>
+        <geom size="0.01"/>
+        <body name="lower_chest" pos="0 0 0.03">
+          <joint name="t12" axis="0 1 0"/>
+          <geom name="lower_chest_ribs" type="mesh" mesh="low_rib" pos="0 0 0.04" group="0"/>
+          <body name="mid_chest" pos="0 0 0.12">
+            <joint name="mid" axis="0 1 0"/>
+            <geom name="mid_chest_ribs" type="mesh" mesh="mid_rib" pos="0 0 0.0" group="0"/>
+          </body>
+          <body name="torso" pos="0 0 0.12">
+            <joint name="t6" axis="0 1 0"/>
+            <geom name="torso_ribs" type="mesh" mesh="up_rib" pos="0 0 0.10" group="0"/>
+            <geom name="torso_emblem" type="mesh" mesh="emblem" pos="0 0 0.0" group="0"/>
+          </body>
+        </body>
+      </body>
+      <body name="calcn_r" pos="0 0.2 0.07">
+        <joint name="subtalar" axis="0 1 0"/>
+        <geom size="0.01"/>
+        <body name="forefoot_r" pos="0 -0.05 0.02">
+          <joint name="midtarsal" axis="1 0 0"/>
+          <geom size="0.01"/>
+          <body name="toes_r" pos="-0.02 -0.10 -0.02">
+            <joint name="mtp" axis="1 0 0"/>
+            <geom type="mesh" mesh="lesser" pos="0 -0.02 0"/>
+          </body>
+          <body name="hallux_r" pos="0.02 -0.10 -0.02">
+            <joint name="hallux_mtp" axis="1 0 0"/>
+            <geom type="mesh" mesh="big" pos="0 -0.02 0"/>
+          </body>
+        </body>
+      </body>
+    </worldbody>
+    </mujoco>"""
+    m_mesh = mujoco.MjModel.from_xml_string(mesh_xml)
+    d_mesh = mujoco.MjData(m_mesh)
+    mujoco.mj_forward(m_mesh, d_mesh)
+    # Build two toe fingers connected ONLY via a proximal web at y=0.055:
+    # vertex 3 sits on the medial wall of the second toe (x=0.005), spatially closer
+    # to the hallux bone (15 mm) than to the lesser-toe bone (25 mm), yet
+    # topologically attached strictly to the second toe!
+    v_mesh = np.array(
+        [
+            [0.0, 0.0, 1.27],  # 0: lower chest
+            [0.0, 0.0, 1.35],  # 1: mid chest (also near torso_emblem which is ignored)
+            [0.0, 0.0, 1.45],  # 2: upper chest
+            [0.005, 0.03, 0.07],  # 3: 2nd-toe medial wall (Euclidean closer to hallux!)
+            [-0.02, 0.03, 0.07],  # 4: 2nd-toe seed (on lesser bone)
+            [-0.01, 0.055, 0.07],  # 5: 2nd-toe base
+            [0.0, 0.065, 0.07],  # 6: proximal interdigital web
+            [0.02, 0.055, 0.07],  # 7: hallux base
+            [0.02, 0.03, 0.07],  # 8: hallux seed (on hallux bone)
+        ],
+        dtype=np.float32,
+    )
+    f_mesh = np.array(
+        [
+            [0, 1, 2],
+            [3, 4, 5],
+            [4, 5, 6],
+            [5, 6, 7],
+            [6, 7, 8],
+        ],
+        dtype=np.int32,
+    )
+    b_mesh = ["torso", "toes_r"]
+    bids_m = [m_mesh.body(n).id for n in b_mesh]
+    sk_mesh = Skin(
+        vert=v_mesh,
+        texcoord=np.zeros((0, 2), dtype=np.float32),
+        face=f_mesh,
+        bone_names=b_mesh,
+        bindpos=d_mesh.xpos[bids_m].astype(np.float32),
+        bindquat=d_mesh.xquat[bids_m].astype(np.float32),
+        vertid=[
+            np.array([0, 1, 2], dtype=np.int32),
+            np.array([3, 4, 5, 6, 7, 8], dtype=np.int32),
+        ],
+        vertweight=[
+            np.ones(3, dtype=np.float32),
+            np.ones(6, dtype=np.float32),
+        ],
+    )
+    ad_mesh, rep_mesh = adapt_skin_to_model(sk_mesh, m_mesh)
+    assert "3D chest bone-mesh" in rep_mesh["segment_bones_added"]["mid_chest"]
+    assert "surface geodesic" in rep_mesh["segment_bones_added"]["hallux_r"]
+    wm = _dense_weights(ad_mesh)
+    cm = {n: i for i, n in enumerate(ad_mesh.bone_names)}
+    assert wm[0, cm["lower_chest"]] > 0.99
+    assert wm[1, cm["mid_chest"]] > 0.99
+    assert wm[2, cm["torso"]] > 0.99
+    # Vertex 3 is on the 2nd toe along the surface, so geodesic distance keeps it on toes_r!
+    assert wm[3, cm["toes_r"]] > 0.99
+    assert wm[8, cm["hallux_r"]] > 0.99
