@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import itertools
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -363,7 +364,7 @@ class JointCouplings:
                 cuts = sorted(set(cuts))
                 feasible.extend(
                     (a, b)
-                    for a, b in zip(cuts[:-1], cuts[1:])
+                    for a, b in itertools.pairwise(cuts)
                     if lower - 1e-12 <= expression((a + b) / 2) <= upper + 1e-12
                 )
             if not feasible:
@@ -901,6 +902,7 @@ def main() -> None:
     if args.output.exists() or args.output.with_suffix(".json").exists():
         parser.error("Output already exists; choose a new replay path")
     import torch
+
     from myosuite_soma.soma_model import load_soma_model
 
     torch.set_num_threads(args.threads)
@@ -921,7 +923,13 @@ def main() -> None:
                 parser.error(f"--myo-sim requires the myo-sim package: {exc}")
             try:
                 model = myo_sim.load_model(args.myo_sim)
-            except Exception as exc:
+            except (
+                KeyError,
+                ValueError,
+                FileNotFoundError,
+                OSError,
+                RuntimeError,
+            ) as exc:
                 parser.error(f"Could not load myo_sim model {args.myo_sim!r}: {exc}")
         elif args.model.suffix.lower() == ".mjb":
             model = mujoco.MjModel.from_binary_path(str(args.model))

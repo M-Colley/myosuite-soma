@@ -11,7 +11,6 @@ from myosuite_soma.physical_model import physical_digest
 from myosuite_soma.physical_paths import fit_path_lengths
 from myosuite_soma.soma import model_digest
 
-
 _XML = """<mujoco><compiler angle="radian"/><option gravity="0 0 0"/>
 <worldbody><site name="left" pos="0 .4 0"/><site name="right" pos="0 -.4 0"/>
 <body name="leg"><joint name="ankle" axis="0 0 1" range="-.8 .8"/>

@@ -9,7 +9,7 @@ from importlib.resources import as_file, files
 from pathlib import Path
 from typing import Any
 
-TESTED_MYOSUITE_COMMIT = "c0af9c656de2aa1807924e63d0d5320d77aa1ebd"
+TESTED_MYOSUITE_COMMIT = "b624d6d923b60bb4200a0d6132667bf94eaa44e0"
 
 
 def renderer() -> Any:

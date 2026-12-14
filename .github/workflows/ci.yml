@@ -17,13 +17,13 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ["3.10"]
+        python: ["3.11"]
         include:
           - os: ubuntu-latest
             python: "3.14"
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v4
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
       - run: uv python install ${{ matrix.python }}
       - run: uv venv --python ${{ matrix.python }}
       - name: Install CPU inference and test dependencies
@@ -37,7 +37,7 @@ jobs:
         run: uv run --no-sync python -m twine check dist/*
       - name: Reject model, dataset and media files in distributions
         run: uv run --no-sync python tests/tools/check_distribution_assets.py dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: checks-${{ matrix.os }}-${{ matrix.python }}
@@ -48,19 +48,19 @@ jobs:
   myosuite-adapter:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           repository: MyoHub/myosuite
-          ref: c0af9c656de2aa1807924e63d0d5320d77aa1ebd
+          ref: b624d6d923b60bb4200a0d6132667bf94eaa44e0
           path: myosuite-source
-      - uses: astral-sh/setup-uv@v4
-      - run: uv python install 3.10
-      - run: uv venv --python 3.10
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv python install 3.13
+      - run: uv venv --python 3.13
       - run: uv pip install -e ".[inference,render,test]" -e myosuite-source --torch-backend cpu
       - run: uv run --no-sync myosuite-soma install-adapter --myosuite-source myosuite-source
       - run: uv run --no-sync python -m pytest tests/integration --junitxml=adapter.xml
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: myosuite-adapter

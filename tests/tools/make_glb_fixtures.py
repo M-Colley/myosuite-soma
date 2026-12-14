@@ -103,6 +103,7 @@ def make_fixtures(output: Path) -> None:
     )
 
     import mujoco
+
     from myosuite_soma.skin_adapt import Skin, export_skin_glb
 
     xml = """

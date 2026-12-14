@@ -23,7 +23,7 @@ The released SOMA model is pose-driven. Its surfaces provide visual anatomy whil
 
 ## Install
 
-Use Python 3.10 or newer in a virtual environment:
+Use Python 3.11 or newer in a virtual environment:
 
 ```sh
 git clone https://github.com/M-Colley/myosuite-soma.git
@@ -42,11 +42,11 @@ Copy an example JSON to a local configuration, then set `data_root` and `checkpo
 
 ### MyoSuite rendering adapter
 
-Upstream MyoSuite needs the supplied adapter before `render` accepts SOMA inputs. The adapter is tested against dev commit `c0af9c656de2aa1807924e63d0d5320d77aa1ebd`:
+Upstream MyoSuite needs the supplied adapter before `render` accepts SOMA inputs. The adapter is tested against dev commit `b624d6d923b60bb4200a0d6132667bf94eaa44e0`:
 
 ```sh
 git clone https://github.com/MyoHub/myosuite.git ../myosuite
-git -C ../myosuite checkout c0af9c656de2aa1807924e63d0d5320d77aa1ebd
+git -C ../myosuite checkout b624d6d923b60bb4200a0d6132667bf94eaa44e0
 python -m pip install -e ../myosuite
 myosuite-soma install-adapter --myosuite-source ../myosuite --check
 myosuite-soma install-adapter --myosuite-source ../myosuite
@@ -130,7 +130,7 @@ Physiology-conditioned geometry is implemented as a research extension. Its supp
 
 ## Work remaining
 
-As of **2026-10-24**, upstream MyoSuite `dev` still points to the tested adapter commit `c0af9c656de2aa1807924e63d0d5320d77aa1ebd`. The current integration has passed the local package/adapter tests and hosted platform matrix; the following research and maintenance work remains open.
+As of **2026-12-14**, the adapter targets upstream MyoSuite `dev` commit `b624d6d923b60bb4200a0d6132667bf94eaa44e0`. The current integration has passed the local package/adapter tests and hosted platform matrix; the following research and maintenance work remains open.
 
 ### Work that can proceed with the current assets
 

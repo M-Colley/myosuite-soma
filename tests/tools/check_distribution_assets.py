@@ -1,9 +1,9 @@
 """Reject data/model/media members in new Python distribution archives."""
 
-from pathlib import Path
 import sys
 import tarfile
 import zipfile
+from pathlib import Path
 
 
 def main():

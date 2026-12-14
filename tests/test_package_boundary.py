@@ -1,10 +1,10 @@
 """Package boundaries are checked in fresh processes without MyoSuite imports."""
 
 import json
-from pathlib import Path
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 
 import mujoco
 import numpy as np
@@ -29,6 +29,7 @@ sys.meta_path.insert(0, ForbiddenDependency())
 """
     result = subprocess.run(
         [sys.executable, "-c", textwrap.dedent(guard) + textwrap.dedent(source)],
+        check=False,
         text=True,
         capture_output=True,
         timeout=90,
@@ -176,6 +177,7 @@ assert not any(name == 'myosuite' or name.startswith('myosuite.') for name in sy
 def test_local_torch_rotation_helpers_match_independent_matrices(dtype):
     torch = pytest.importorskip("torch")
     from scipy.spatial.transform import Rotation
+
     from myosuite_soma._torch_rotations import axis_angle2quat, quat2mat
 
     axes = np.array([[1.0, 0, 0], [0, 1, 0], [1.0, 2, -3], [0, 0, 1]])

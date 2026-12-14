@@ -16,7 +16,6 @@ from myosuite_soma.physical_model import (
     save_physical_model,
 )
 
-
 XML = """<mujoco><compiler angle="radian"/>
 <option gravity="0 0 0"/>
 <worldbody><body name="upper"><geom name="upper-geom" type="capsule" size=".04 .2" mass="2"/>

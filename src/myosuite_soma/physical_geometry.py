@@ -4,13 +4,14 @@
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 import mujoco
 import numpy as np
 
 from myosuite_soma.physical_model import physical_digest
-from myosuite_soma.soma import _source_poses, _require_qpos_body, validate_animation
+from myosuite_soma.soma import _require_qpos_body, _source_poses, validate_animation
 
 
 def anthropometric_profile(

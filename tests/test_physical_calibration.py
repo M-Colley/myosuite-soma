@@ -16,7 +16,6 @@ from myosuite_soma.physical_calibration import (
 from myosuite_soma.physical_model import build_physical_model, physical_digest
 from myosuite_soma.soma import model_digest
 
-
 _XML = """<mujoco><compiler angle="radian"/>
 <option gravity="0 0 0" timestep=".001"/>
 <worldbody>

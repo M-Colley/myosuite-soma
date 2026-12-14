@@ -12,8 +12,9 @@ The implementation is an operator-split research model, not subject validation.
 from __future__ import annotations
 
 import copy
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any
 
 import mujoco
 import numpy as np

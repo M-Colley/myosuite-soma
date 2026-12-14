@@ -20,6 +20,7 @@ import numpy as np
 
 def _worker(path: Path, mode: str) -> dict[str, Any]:
     import psutil
+
     from myosuite_soma.soma import load_animation
     from myosuite_soma.soma_cache import AnimationArchive
 
@@ -82,6 +83,7 @@ def _inference(
 ) -> dict[str, Any]:
     import mujoco
     import torch
+
     from myosuite_soma.soma import SomaConfig, retarget_rotations
     from myosuite_soma.soma_model import load_soma_model
 

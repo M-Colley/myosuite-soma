@@ -4,9 +4,9 @@
 # LICENSE file in the root directory of this source tree.
 """Bounded-error chunked geometry and tamper-resistant streaming contracts."""
 
-import json
 import hashlib
 import io
+import json
 from dataclasses import replace
 from pathlib import Path
 from zipfile import ZipFile

@@ -11,12 +11,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from numbers import Real
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
-from collections.abc import Iterator, Sequence
 from zipfile import BadZipFile
 
 import numpy as np

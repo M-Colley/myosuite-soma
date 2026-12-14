@@ -16,12 +16,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mujoco: ["3.15.0", "3.17.0"]
+        mujoco: ["3.17.0", "4.1.0"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v4
-      - run: uv python install 3.10
-      - run: uv venv --python 3.10
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv python install 3.14
+      - run: uv venv --python 3.14
       - run: uv pip install ".[data,test]" "mujoco==${{ matrix.mujoco }}"
       - name: Check physical builder, data adapters, fitting and compliant dynamics
         run: uv run --no-sync python -m pytest tests/test_physical*.py tests/test_compliant*.py

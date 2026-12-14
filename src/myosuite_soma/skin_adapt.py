@@ -1281,11 +1281,11 @@ def adapt_skin_to_model(
     rest_err = float(np.max(np.linalg.norm(posed_rest - adapted.vert, axis=1)))
 
     report: dict[str, Any] = {
-        "nvert": int(len(adapted.vert)),
-        "ntex": int(len(adapted.texcoord)),
-        "nface": int(len(adapted.face)),
-        "nbone_source": int(len(skin.bone_names)),
-        "nbone_adapted": int(len(adapted.bone_names)),
+        "nvert": len(adapted.vert),
+        "ntex": len(adapted.texcoord),
+        "nface": len(adapted.face),
+        "nbone_source": len(skin.bone_names),
+        "nbone_adapted": len(adapted.bone_names),
         "support_radius_m": float(support_radius_m),
         "folded_bones": folded_map,
         "cervical_bones_added": cervical_added,
@@ -1598,14 +1598,15 @@ def adapt_soma_config_dict(
                     >= 0
                 ):
                     kept_landmarks[lm_name] = lm_spec
-            elif "joint" in lm_spec and lm_spec["joint"] is not None:
-                if (
-                    mujoco.mj_name2id(
-                        target_model, mujoco.mjtObj.mjOBJ_JOINT, lm_spec["joint"]
-                    )
-                    >= 0
-                ):
-                    kept_landmarks[lm_name] = lm_spec
+            elif (
+                "joint" in lm_spec
+                and lm_spec["joint"] is not None
+                and mujoco.mj_name2id(
+                    target_model, mujoco.mjtObj.mjOBJ_JOINT, lm_spec["joint"]
+                )
+                >= 0
+            ):
+                kept_landmarks[lm_name] = lm_spec
         geom["landmarks"] = kept_landmarks
         if "heldout_landmarks" in geom:
             geom["heldout_landmarks"] = [

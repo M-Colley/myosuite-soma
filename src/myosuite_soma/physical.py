@@ -5,8 +5,8 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
 import json
+from contextlib import contextmanager
 from pathlib import Path
 
 import mujoco
@@ -333,8 +333,8 @@ def main(argv: list[str] | None = None) -> None:
             return
         if args.command == "import-dynamometer":
             from myosuite_soma.physical_data import (
-                read_c3d_signals,
                 dynamometer_observations,
+                read_c3d_signals,
             )
 
             print(
@@ -481,8 +481,8 @@ def main(argv: list[str] | None = None) -> None:
                     if args.cache.is_dir()
                     else load_animation(args.cache)
                 )
-                from myosuite_soma.soma_numeric import inspect_numeric_archive
                 from myosuite_soma.soma import validate_animation
+                from myosuite_soma.soma_numeric import inspect_numeric_archive
 
                 inspect_numeric_archive(
                     args.trajectory, max_bytes=256 * 1024**2, allow_text=True
@@ -532,11 +532,11 @@ def main(argv: list[str] | None = None) -> None:
                     )
                 )
             elif args.command == "fit-paths":
-                from myosuite_soma.physical_paths import fit_path_lengths
                 from myosuite_soma.physical_model import (
                     build_physical_model,
                     save_physical_model,
                 )
+                from myosuite_soma.physical_paths import fit_path_lengths
 
                 fitted = fit_path_lengths(
                     model,

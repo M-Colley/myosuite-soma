@@ -10,12 +10,11 @@ from myosuite_soma import cli, physical
 from myosuite_soma.physical_data import load_observations, save_observations
 from myosuite_soma.soma import save_animation
 
-from .test_compliant_muscle import (
-    _config as compliant_config,
-    _source as compliant_source,
-)
+from .test_compliant_muscle import _config as compliant_config
+from .test_compliant_muscle import _source as compliant_source
 from .test_package_boundary import _run
-from .test_physical_calibration import _XML, _fixture as calibration_fixture
+from .test_physical_calibration import _XML
+from .test_physical_calibration import _fixture as calibration_fixture
 from .test_physical_data import _architecture, _metadata
 from .test_physical_geometry import PROVENANCE, _cache_fixture
 from .test_physical_model import XML, _profile

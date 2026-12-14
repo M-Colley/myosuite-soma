@@ -13,8 +13,9 @@ import hashlib
 import json
 import re
 import xml.etree.ElementTree as ET
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any
 
 import mujoco
 import numpy as np
@@ -89,7 +90,7 @@ def import_segment_properties(path: str | Path) -> dict[str, Any]:
     raw = _read(path)
     # Also inspect UTF-16 XML declarations before parsing. No entities/includes
     # are needed for numerical body properties.
-    if re.search(rb"<!\s*(?:DOCTYPE|ENTITY)", raw.replace(b"\x00", b""), re.I):
+    if re.search(rb"<!\s*(?:DOCTYPE|ENTITY)", raw.replace(b"\x00", b""), re.IGNORECASE):
         raise ValueError("XML DOCTYPE and ENTITY declarations are not supported")
     try:
         root = ET.fromstring(raw)

@@ -7,8 +7,9 @@ import numpy as np
 import pytest
 
 from myosuite_soma.cli import main
-from .test_physical_paths import _XML, _fixture
+
 from .test_physical_dynamics import _base, _free_model
+from .test_physical_paths import _XML, _fixture
 
 
 def _plain(value):

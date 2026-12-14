@@ -33,7 +33,6 @@ from myosuite_soma.soma import (
     validate_animation,
 )
 
-
 _XML = """<mujoco><worldbody>
   <body name="upper" quat="0.9238795325 0.3826834324 0 0">
     <joint name="shoulder" axis="0 0 1"/><geom size="0.1"/>

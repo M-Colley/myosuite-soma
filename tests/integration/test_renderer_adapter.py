@@ -1,5 +1,4 @@
 # Copyright (c) MyoSuite Authors. All rights reserved.
-# ruff: noqa: E402
 #
 # This source code is licensed under the Apache 2 license found in the
 # LICENSE file in the root directory of this source tree.
@@ -22,7 +21,6 @@ pytest.importorskip("myosuite", reason="Optional MyoSuite renderer integration")
 import gymnasium as gym
 import mujoco
 import numpy as np
-
 from myosuite.viz import blender_render, muscle_tubes
 from myosuite.viz.blender_render import RenderConfig
 
@@ -88,9 +86,8 @@ def test_export_preserves_metres_timing_motion_and_valid_names(
 ) -> None:
     """A 100 Hz episode must not inherit USD's centimetres/60 Hz defaults."""
     pytest.importorskip("pxr")
-    from pxr import Usd, UsdGeom
-
     import myosuite
+    from pxr import Usd, UsdGeom
 
     env = _Env()
     monkeypatch.setattr(myosuite, "make_env", lambda _id: env)
@@ -139,9 +136,8 @@ def test_path_mode_colours_mujoco_segments_by_activation(
     pytest.importorskip("pxr")
     from dataclasses import replace
 
-    from pxr import Usd
-
     import myosuite
+    from pxr import Usd
 
     env = _Env()
     monkeypatch.setattr(myosuite, "make_env", lambda _id: env)
@@ -161,9 +157,8 @@ def test_skin_is_exported_as_an_animated_mesh_that_follows_its_bone(
     import struct
     from dataclasses import replace
 
-    from pxr import Usd, UsdGeom
-
     import myosuite
+    from pxr import Usd, UsdGeom
 
     vert = np.array([[0, 0, 0], [0.1, 0, 0], [0, 0.1, 0]], np.float32)
     skn = tmp_path / "skin.skn"
@@ -351,6 +346,7 @@ def test_muscle_mesh_option_checks_env_and_downloads_on_use(
 ) -> None:
     """Atlas meshes come from the Hugging Face dataset; any env may ask for them."""
     import huggingface_hub
+    from myosuite.core.hf_io import HF_REVISIONS
 
     RenderConfig(env="myoArmReachRandom-v0", output=tmp_path, muscle_mesh="atlas")
     with pytest.raises(ValueError, match="not found"):
@@ -369,6 +365,7 @@ def test_muscle_mesh_option_checks_env_and_downloads_on_use(
             "repo_id": "myohub/myosuite-assets",
             "filename": "muscles/fullbody_atlas.glb",
             "repo_type": "dataset",
+            "revision": HF_REVISIONS["myohub/myosuite-assets"],
         }
     ]
     assert blender_render._resolve_muscle_mesh("own.glb") == Path("own.glb")
@@ -449,7 +446,7 @@ def test_skin_bones_bind_under_either_phalanx_naming() -> None:
         )
 
     pose = SkinPose.bind(skin(["pelvis", "midph2_r", "3distph_l"]), model)
-    body = lambda name: mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, name)  # noqa: E731
+    body = lambda name: mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, name)
     assert list(pose.body_ids) == [body("pelvis"), body("2midph_r"), body("distph3_l")]
     with pytest.raises(ValueError, match="midph9_r"):
         SkinPose.bind(skin(["pelvis", "midph9_r"]), model)
@@ -459,7 +456,7 @@ def test_cli_defaults_to_the_newest_checkpoint_and_never_to_random(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Without --checkpoint the CLI renders find_checkpoint's policy; with none found it stops (no random fallback)."""
-    import myosuite.utils.checkpoint_utils as checkpoint_utils
+    from myosuite.utils import checkpoint_utils
 
     rendered: list[RenderConfig] = []
     monkeypatch.setattr(
@@ -491,10 +488,10 @@ def test_render_rollout_ends_with_the_result_path(
     preview: bool,
 ) -> None:
     """The last line printed is the absolute path of the video (or of the preview image)."""
-    import myosuite.utils.video_io as video_io
+    from myosuite.utils import video_io
 
     meta = {"samples": 3, "duration": 0.1, "usd": "x.usdc"}
-    monkeypatch.setattr(blender_render, "export_rollout", lambda config: meta)
+    monkeypatch.setattr(blender_render, "export_rollout", lambda config, **kwargs: meta)
     monkeypatch.setattr(blender_render.subprocess, "run", lambda *a, **kw: None)
     monkeypatch.setattr(video_io, "write_video", lambda *a, **kw: None)
     out = tmp_path / "render"
@@ -566,7 +563,7 @@ def test_muscle_rigs_follow_the_reference_body_by_bone_mesh(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Copies and partial bodies bind in the reference's rest pose, not their own."""
-    body = lambda p, x, ref, shank=True: mujoco.MjModel.from_xml_string(  # noqa: E731
+    body = lambda p, x, ref, shank=True: mujoco.MjModel.from_xml_string(
         _BODY.format(p=p, x=x, ref=ref, shank=_SHANK.format(p=p) if shank else "")
     )
     reference = body("", 0, 0)
@@ -837,9 +834,10 @@ def test_soma_export_uses_deforming_world_meshes_and_explicit_activation(
     """SOMA vertices bypass bone skinning and anatomy colours need not match actuator order."""
     pytest.importorskip("pxr")
     from dataclasses import replace
-    from pxr import Usd, UsdGeom, UsdSkel
 
     import myosuite
+    from pxr import Usd, UsdGeom, UsdSkel
+
     from myosuite_soma import soma
 
     config_path = tmp_path / "soma.json"
@@ -993,6 +991,7 @@ def test_soma_chunk_archive_roundtrip_through_renderer(
     from dataclasses import replace
 
     import myosuite
+
     from myosuite_soma import soma
     from myosuite_soma.soma_cache import AnimationArchive
 
@@ -1094,6 +1093,7 @@ def test_soma_cli_selection_and_invalid_activation_mapping(
 def test_long_soma_names_keep_unique_blender_activation_bindings() -> None:
     pytest.importorskip("pxr")
     from pxr import Usd
+
     from myosuite_soma.soma import AnimatedMesh, SomaAnimation
 
     points = np.zeros((2, 3, 3), np.float32)

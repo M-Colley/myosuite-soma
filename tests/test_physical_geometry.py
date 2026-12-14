@@ -20,7 +20,6 @@ from myosuite_soma.soma import (
 
 from .test_physical_model import XML
 
-
 PROVENANCE = {"status": "synthetic", "source": "Invented physical geometry fixture"}
 
 

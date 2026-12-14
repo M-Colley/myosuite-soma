@@ -15,7 +15,6 @@ from myosuite_soma.soma_cache import write_archive
 from ._fixtures import create_synthetic_release
 from .test_package_boundary import _run
 
-
 _MODEL = """<mujoco><compiler angle="radian"/><worldbody>
   <body name="root" pos=".2 .3 .4"><freejoint/><geom size=".03" mass="2"/>
   <body name="arm-base" pos="0 .1 0"><geom size=".02" mass=".2"/>
@@ -349,8 +348,8 @@ assert not any(name == 'myosuite' or name.startswith('myosuite.') for name in sy
 def test_cli_reports_input_errors_and_closes_optional_environment(
     release, tmp_path, monkeypatch
 ):
-    from types import SimpleNamespace
     import sys
+    from types import SimpleNamespace
 
     model, _, _, config = release
     closed = []

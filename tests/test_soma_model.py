@@ -9,10 +9,11 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from scipy.special import ndtr
 from scipy.spatial.transform import Rotation
+from scipy.special import ndtr
 
 from myosuite_soma.soma_model import _bind, load_soma_model
+
 from ._fixtures import create_synthetic_release
 
 torch = pytest.importorskip("torch")

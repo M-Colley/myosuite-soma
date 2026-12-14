@@ -18,12 +18,12 @@ from myosuite_soma.soma_geometry import (
     FootContactConfig,
     GeometryConfig,
     JointTarget,
+    _contact_region,
+    _temporal_scales,
+    contact_membership_from_predictor,
     deform_animation,
     geometry_model_digest,
     target_joint_positions,
-    _temporal_scales,
-    _contact_region,
-    contact_membership_from_predictor,
 )
 
 
@@ -234,8 +234,8 @@ def test_temporal_solver_fallback_preserves_objective_and_actual_bounds(
 def test_temporal_solver_does_not_claim_convergence_after_iteration_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import scipy.optimize
     import osqp
+    import scipy.optimize
 
     def failure(*args, **kwargs):
         return SimpleNamespace(success=False, status=0, x=np.ones(1001), nit=2)

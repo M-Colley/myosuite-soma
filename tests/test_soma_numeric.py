@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from myosuite_soma import soma
+
 from .test_soma_cache import _animation
 
 

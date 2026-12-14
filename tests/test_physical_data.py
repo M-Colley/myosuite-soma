@@ -2,8 +2,8 @@
 
 import csv
 import json
-from zipfile import ZipFile
 from xml.sax.saxutils import escape
+from zipfile import ZipFile
 
 import mujoco
 import numpy as np

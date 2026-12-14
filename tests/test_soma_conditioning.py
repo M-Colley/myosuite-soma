@@ -239,8 +239,9 @@ def test_digest_covers_force_length_velocity_without_colors() -> None:
 
 def test_pose_offsets_matches_independent_blended_rotations(tmp_path: Path) -> None:
     torch = pytest.importorskip("torch")
-    from ._fixtures import create_synthetic_release
     from myosuite_soma.soma_model import _skinning_transforms, load_soma_model
+
+    from ._fixtures import create_synthetic_release
 
     root, checkpoint = create_synthetic_release(tmp_path)
     model = load_soma_model(root, "S1", checkpoint, device="cpu")
@@ -276,8 +277,9 @@ def test_pose_offsets_matches_independent_blended_rotations(tmp_path: Path) -> N
 
 def test_optional_application_keeps_baseline_and_requires_optin(tmp_path: Path) -> None:
     pytest.importorskip("torch")
-    from ._fixtures import create_synthetic_release
     from myosuite_soma.soma_model import load_soma_model
+
+    from ._fixtures import create_synthetic_release
 
     root, checkpoint = create_synthetic_release(tmp_path)
     predictor = load_soma_model(root, "S1", checkpoint, device="cpu")

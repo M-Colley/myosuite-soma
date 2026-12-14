@@ -1,7 +1,5 @@
 """Synthetic rigged GLBs exercised through MyoSuite's actual skin importer."""
 
-# ruff: noqa: E402
-
 from __future__ import annotations
 
 import json
@@ -25,7 +23,7 @@ def _fixture():
     for index in range(6):
         bodies.append(
             f'<body name="link-{index}" pos=".12 -.03 .18" euler=".12 -.08 .17">'
-            f'<joint name="joint-{index}" axis="1 2 3" ref="{.03 * index}"/>'
+            f'<joint name="joint-{index}" axis="1 2 3" ref="{0.03 * index}"/>'
             '<geom type="sphere" size=".025" mass="1"/>'
         )
     model = mujoco.MjModel.from_xml_string(

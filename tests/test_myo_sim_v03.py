@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import copy
 import json
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
-import zipfile
 
 import mujoco
 import numpy as np
@@ -16,8 +16,8 @@ from scipy.spatial.transform import Rotation
 from myosuite_soma import cli, soma
 from myosuite_soma.compliant_muscle import (
     CompliantMuscle,
-    CompliantParameters,
     CompliantMuscleSystem,
+    CompliantParameters,
 )
 from myosuite_soma.physical_calibration import (
     fit_physical_model,
@@ -46,7 +46,6 @@ from myosuite_soma.soma_retarget import (
 )
 
 from ._fixtures import create_synthetic_release
-
 
 _DGF_XML = """<mujoco><compiler angle="radian"/>
 <size nuser_actuator="11" nuserdata="3"/>
@@ -544,11 +543,10 @@ def test_windows_safe_zip_fallback_and_edge_case_validations(tmp_path, monkeypat
     header_body = b"{'descr': '<f4', 'fortran_order': False, 'shape': (2, 3), }"
     pad = (-((10 + len(header_body) + 1) % 64)) % 64
     header_bytes = header_body + (b" " * pad) + b"\n"
-    with zipfile.ZipFile(npy_v3_zip, "w") as zf:
-        with zf.open("arr.npy", "w") as entry:
-            entry.write(b"\x93NUMPY\x03\x00" + struct.pack("<I", len(header_bytes)))
-            entry.write(header_bytes)
-            entry.write(arr.tobytes())
+    with zipfile.ZipFile(npy_v3_zip, "w") as zf, zf.open("arr.npy", "w") as entry:
+        entry.write(b"\x93NUMPY\x03\x00" + struct.pack("<I", len(header_bytes)))
+        entry.write(header_bytes)
+        entry.write(arr.tobytes())
     inspect_numeric_archive(npy_v3_zip, max_bytes=1024 * 1024)
 
     # Exact boundary root when CompliantMuscle upper equals lower at slack MTU.
@@ -956,7 +954,7 @@ def test_myo_sim_v03_live_models_end_to_end(tmp_path):
             np.array([0.7], dtype=np.float32),
         ],
     )
-    adapted_fb, rep_fb = adapt_skin_to_model(live_skin, fb)
+    _adapted_fb, rep_fb = adapt_skin_to_model(live_skin, fb)
     assert len(rep_fb["cervical_bones_added"]) == 7
     adapted_sm, rep_sm = adapt_skin_to_model(live_skin, sm, hierarchy_model=fb)
     assert rep_sm["folded_bones"] == {
@@ -1062,10 +1060,10 @@ def test_skin_adapt_and_soma_config_adaptation_synthetic(tmp_path):
                   <inertial pos="0 0 0" mass="1" diaginertia="0.01 0.01 0.01"/>
                 </body>
                 {close_cerv}
-                <body name="clavicle_r" pos="-0.05 0 0.2" quat="{' '.join(map(str, clav_q))}">
+                <body name="clavicle_r" pos="-0.05 0 0.2" quat="{" ".join(map(str, clav_q))}">
                   <joint name="sc_r" type="hinge" axis="1 0 0"/>
                   <inertial pos="0 0 0" mass="0.5" diaginertia="0.005 0.005 0.005"/>
-                  <body name="humerus_r" pos="{' '.join(map(str, hum_local))}" quat="{' '.join(map(str, clav_inv_q))}">
+                  <body name="humerus_r" pos="{" ".join(map(str, hum_local))}" quat="{" ".join(map(str, clav_inv_q))}">
                     <joint name="gh_r" type="ball"/>
                     <inertial pos="0 0 0" mass="1" diaginertia="0.01 0.01 0.01"/>
                     <body name="lunate_r" pos="0 0 -0.4">
@@ -1103,10 +1101,10 @@ def test_skin_adapt_and_soma_config_adaptation_synthetic(tmp_path):
                 <body name="head" pos="0 0 0.295">
                   <inertial pos="0 0 0" mass="1" diaginertia="0.01 0.01 0.01"/>
                 </body>
-                <body name="clavicle_r" pos="-0.05 0 0.2" quat="{' '.join(map(str, clav_q))}">
+                <body name="clavicle_r" pos="-0.05 0 0.2" quat="{" ".join(map(str, clav_q))}">
                   <joint name="sc_r" type="hinge" axis="1 0 0"/>
                   <inertial pos="0 0 0" mass="0.5" diaginertia="0.005 0.005 0.005"/>
-                  <body name="humerus_r" pos="{' '.join(map(str, hum_local))}" quat="{' '.join(map(str, clav_inv_q))}">
+                  <body name="humerus_r" pos="{" ".join(map(str, hum_local))}" quat="{" ".join(map(str, clav_inv_q))}">
                     <joint name="gh_r" type="ball"/>
                     <inertial pos="0 0 0" mass="1" diaginertia="0.01 0.01 0.01"/>
                     <body name="lunate_r" pos="0 0 -0.4">

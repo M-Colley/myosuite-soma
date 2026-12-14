@@ -1,11 +1,11 @@
 """The opt-in adapter checks and applies only to an explicit source checkout."""
 
-from dataclasses import make_dataclass
 import hashlib
 import json
-from pathlib import Path
 import shutil
 import subprocess
+from dataclasses import make_dataclass
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest

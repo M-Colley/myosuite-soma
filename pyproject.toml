@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling>=1.26"]
+requires = ["hatchling>=1.33"]
 build-backend = "hatchling.build"
 
 [project]
@@ -7,26 +7,28 @@ name = "myosuite-soma"
 version = "0.2.0a1"
 description = "SOMA pose-conditioned muscle and skin anatomy for MuJoCo and MyoSuite"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/*"]
 authors = [{name = "Mark Colley"}]
-dependencies = ["numpy>=1.24", "scipy>=1.10", "mujoco>=3.15", "osqp>=1.1.3"]
+dependencies = ["numpy>=2.4", "scipy>=1.17", "mujoco>=3.16", "osqp>=1.1.3"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Programming Language :: Python :: 3",
-  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14",
   "Topic :: Scientific/Engineering :: Visualization",
 ]
 
 [project.optional-dependencies]
-inference = ["torch>=2.13"]
-myosuite = ["myosuite>=3.0.0"]
-render = ["mujoco[usd]>=3.15", "imageio[ffmpeg]>=2.31", "Pillow>=10.1"]
-data = ["ezc3d>=1.6"]
-benchmark = ["psutil>=5.9"]
-test = ["pytest>=8", "ruff==0.4.4", "build>=1.2", "twine>=5"]
+inference = ["torch>=2.15"]
+myosuite = ["myosuite>=3.1.0"]
+render = ["mujoco[usd]>=3.16", "imageio[ffmpeg]>=2.38", "Pillow>=13.0"]
+data = ["ezc3d>=1.7.3"]
+benchmark = ["psutil>=7.2"]
+test = ["pytest>=9.2", "ruff==0.17.7", "build>=1.6", "twine>=7.0"]
 
 [project.urls]
 Homepage = "https://github.com/M-Colley/myosuite-soma"
@@ -47,5 +49,9 @@ testpaths = ["tests"]
 addopts = "-ra"
 
 [tool.ruff]
-target-version = "py310"
+target-version = "py311"
 line-length = 88
+
+[tool.ruff.lint]
+# Public configuration validators intentionally raise ValueError on invalid types.
+ignore = ["TRY004"]

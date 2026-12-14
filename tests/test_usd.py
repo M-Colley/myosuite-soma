@@ -5,9 +5,9 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from myosuite_soma import usd
 from myosuite_soma.soma import AnimatedMesh, SomaAnimation, save_animation
 from myosuite_soma.soma_cache import write_archive
-from myosuite_soma import usd
 
 
 def _animation():
