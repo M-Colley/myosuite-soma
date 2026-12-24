@@ -173,6 +173,12 @@ def _docx_tables(path: Path) -> list[list[list[str]]]:
     ]
 
 
+def _has_unit(header: str, unit: str) -> bool:
+    """Whether the header holds the unit as a separate word."""
+    pattern = rf"(?<![a-zμ])({unit})(?![a-z])"
+    return re.search(pattern, header.casefold()) is not None
+
+
 def _column(header: str) -> tuple[str, float] | None:
     key = _text(header)
     if key in ("muscle", "musclename", "muscleabbreviation", "name"):
@@ -217,12 +223,18 @@ def _column(header: str) -> tuple[str, float] | None:
             else 1e-2
             if "cm" in key
             else 1.0
-            if "m" in key
+            if _has_unit(header, "m|met(er|re)s?")
             else None
         )
         field = "fibre_length_m"
     elif ("fmax" in key or "maximumisometricforce" in key) and "bw" not in key:
-        factor = 1.0 if "n" in key else None
+        factor = (
+            1e3
+            if _has_unit(header, "kn")
+            else 1.0
+            if _has_unit(header, "n|newtons?")
+            else None
+        )
         field = "force_N"
     else:
         return None
