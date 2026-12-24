@@ -12,7 +12,7 @@ MyoSuite, and the adapter does not register environments or modify native dynami
 ## Install into a supported source checkout
 
 The adapter targets MyoSuite `dev` commit
-`b624d6d923b60bb4200a0d6132667bf94eaa44e0`. Use a clean, editable checkout of
+`9e80ef3d688d36d9607dc265bb7c16c39c0ff66d`. Use a clean, editable checkout of
 that version and the backend's `inference`, `myosuite` and `render` extras.
 
 ```shell

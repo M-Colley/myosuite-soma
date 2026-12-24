@@ -28,7 +28,7 @@ myosuite = ["myosuite>=3.1.0"]
 render = ["mujoco[usd]>=3.16", "imageio[ffmpeg]>=2.38", "Pillow>=13.0"]
 data = ["ezc3d>=1.7.3"]
 benchmark = ["psutil>=7.2"]
-test = ["pytest>=9.2", "ruff==0.17.7", "build>=1.6", "twine>=7.0"]
+test = ["pytest>=9.2", "ruff==0.17.8", "build>=1.6", "twine>=7.0"]
 
 [project.urls]
 Homepage = "https://github.com/M-Colley/myosuite-soma"
