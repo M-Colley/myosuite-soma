@@ -605,6 +605,8 @@ def test_windows_safe_zip_fallback_and_edge_case_validations(tmp_path, monkeypat
         IKConfig.from_json(bad_ik_path)
 
 
+# Needs myo_sim-v0.3 at 81a3a08b, because later commits lack myofullbody_simple.
+# See examples/README.md for the removal condition.
 def test_myo_sim_v03_live_models_end_to_end(tmp_path):
     myo_sim = pytest.importorskip("myo_sim")
 

@@ -46,4 +46,14 @@ models and release subjects, not a general personalized-body fit.
 
 ## Standalone `myo_sim` v0.3 notes
 
+Use the `myo_sim-v0.3` source checkout at the pinned commit `81a3a08b`:
+
+```sh
+git clone https://github.com/fl0fischer/myo_sim-v0.3 ../myo_sim-v0.3
+git -C ../myo_sim-v0.3 checkout --detach 81a3a08b
+python -m pip install --no-deps -e ../myo_sim-v0.3
+```
+
+The pin is needed because commit `b8c8f23d` deleted `myofullbody_simple`. The examples, the GLB commands and `test_myo_sim_v03_live_models_end_to_end` use that model. Commit `b8b308d9` also deleted the elbow and finger models that MyoSuite 3.1.0 and current `dev` still look for. Remove the pin when MyoSuite no longer looks for the deleted models and this repository no longer uses `myofullbody_simple`. Access to the repository may need an invitation from its owner.
+
 Standalone `myo_sim` v0.3 composed models use `elbow_flexion_r` and `elbow_flexion_l` joint names, and `Full Body` serves as the world-parented free-joint ancestor of `pelvis`. Additionally, glenohumeral shoulders use spherical `gh_joint_r` and `gh_joint_l` ball joints, and `clavicle_r` and `clavicle_l` update their rest orientations on the scapulothoracic ribcage. Therefore, use `soma_v03_fullbody_ik.json` for inverse-kinematics retargeting and `soma_s1_v03_fullbody.json` or `soma_s1_v03_fullbody_simple.json` for SOMA S1 evaluation and rigged GLB skin export. You can adapt S2 through S5 profiles locally via `myosuite-soma skin adapt-soma-config`.
