@@ -9,7 +9,7 @@ MyoSuite's existing Blender pipeline needs a small integration to record synchro
 The supplied patch targets MyoSuite dev commit:
 
 ```text
-b624d6d923b60bb4200a0d6132667bf94eaa44e0
+9e80ef3d688d36d9607dc265bb7c16c39c0ff66d
 ```
 
 It touches three files: `myosuite/viz/blender_render.py`, `myosuite/core/trajectory_io.py` and `myosuite/utils/video_io.py`. The latter changes preserve explicit trajectory safety and exact encoded dimensions. It adds no environments and changes no source physics.
@@ -21,7 +21,7 @@ Use a virtual environment, then follow these commands from this repository:
 ```sh
 python -m pip install -e ".[inference,myosuite,render]"
 git clone https://github.com/MyoHub/myosuite.git ../myosuite
-git -C ../myosuite checkout b624d6d923b60bb4200a0d6132667bf94eaa44e0
+git -C ../myosuite checkout 9e80ef3d688d36d9607dc265bb7c16c39c0ff66d
 python -m pip install -e ../myosuite
 myosuite-soma install-adapter --myosuite-source ../myosuite --check
 myosuite-soma install-adapter --myosuite-source ../myosuite

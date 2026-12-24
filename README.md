@@ -42,11 +42,11 @@ Copy an example JSON to a local configuration, then set `data_root` and `checkpo
 
 ### MyoSuite rendering adapter
 
-Upstream MyoSuite needs the supplied adapter before `render` accepts SOMA inputs. The adapter is tested against dev commit `b624d6d923b60bb4200a0d6132667bf94eaa44e0`:
+Upstream MyoSuite needs the supplied adapter before `render` accepts SOMA inputs. The adapter is tested against dev commit `9e80ef3d688d36d9607dc265bb7c16c39c0ff66d`:
 
 ```sh
 git clone https://github.com/MyoHub/myosuite.git ../myosuite
-git -C ../myosuite checkout b624d6d923b60bb4200a0d6132667bf94eaa44e0
+git -C ../myosuite checkout 9e80ef3d688d36d9607dc265bb7c16c39c0ff66d
 python -m pip install -e ../myosuite
 myosuite-soma install-adapter --myosuite-source ../myosuite --check
 myosuite-soma install-adapter --myosuite-source ../myosuite
@@ -130,7 +130,7 @@ Physiology-conditioned geometry is implemented as a research extension. Its supp
 
 ## Work remaining
 
-As of **2026-12-14**, the adapter targets upstream MyoSuite `dev` commit `b624d6d923b60bb4200a0d6132667bf94eaa44e0`. The current integration has passed the local package/adapter tests and hosted platform matrix; the following research and maintenance work remains open.
+As of **2026-12-24**, the adapter targets upstream MyoSuite `dev` commit `9e80ef3d688d36d9607dc265bb7c16c39c0ff66d`. The current integration has passed the local package/adapter tests and hosted platform matrix; the following research and maintenance work remains open.
 
 ### Work that can proceed with the current assets
 
