@@ -86,7 +86,7 @@ myosuite-soma conditioning --help
 myosuite-soma benchmark --help
 ```
 
-The retargeter, physical CLI, rigged GLB exporter, and inference benchmark accept `--model` for local XML, ZIP, or MJB files, `--myo-sim` for standalone `myo_sim` v0.3 model names, and `--env` for optional MyoSuite environments. Recording rotation packing and root conventions remain explicit separate inputs. Additionally, recorded replay outputs kinematics without inferring muscle activations or control policies.
+The retargeter, physical CLI, rigged GLB exporter, and inference benchmark accept `--model` for local XML, ZIP, or MJB files, `--myo-sim` for standalone `myo_sim` v0.3 model names ([pinned checkout](examples/README.md#standalone-myo_sim-v03-notes)), and `--env` for optional MyoSuite environments. Recording rotation packing and root conventions remain explicit separate inputs. Additionally, recorded replay outputs kinematics without inferring muscle activations or control policies.
 
 `AnimationArchive.iter_chunks()` has bounded-memory reads. USD/Blender and GLB export currently materialize the animation. This is an offline visualization pipeline.
 
