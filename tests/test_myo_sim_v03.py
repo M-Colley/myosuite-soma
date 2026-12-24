@@ -1383,6 +1383,47 @@ def test_skin_adapt_and_soma_config_adaptation_synthetic(tmp_path):
     assert export_skin_glb(loaded_full, m_full, tmp_path / "extra.glb").is_file()
 
 
+def test_adapt_soma_config_keeps_asset_paths_when_moved(tmp_path):
+    model_path = tmp_path / "model.xml"
+    model_path.write_text(
+        '<mujoco><worldbody><body name="pelvis"><freejoint/><geom size="0.1"/>'
+        "</body></worldbody></mujoco>",
+        encoding="utf-8",
+    )
+    config_path = tmp_path / "profiles" / "source.json"
+    config_path.parent.mkdir()
+    config_path.write_text(
+        json.dumps(
+            {
+                "data_root": "../assets/data",
+                "subject": "S2",
+                "checkpoint": "../assets/model.pth",
+                "conditioning_model": "corrective.npz",
+                "body_map": {"Hips": {"body": "pelvis"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    output = tmp_path / "local" / "nested" / "adapted.json"
+    cli.main(
+        [
+            "skin",
+            "adapt-soma-config",
+            "--config",
+            str(config_path),
+            "--model",
+            str(model_path),
+            "--output",
+            str(output),
+        ]
+    )
+    source = soma.SomaConfig.from_json(config_path)
+    adapted = soma.SomaConfig.from_json(output)
+    assert adapted.data_root == source.data_root
+    assert adapted.checkpoint == source.checkpoint
+    assert adapted.conditioning_model == source.conditioning_model
+
+
 def _segment_model_xml(articulated: bool) -> str:
     def hinge(name: str, axis: str) -> str:
         return f'<joint name="{name}" axis="{axis}"/>' if articulated else ""

@@ -1803,6 +1803,18 @@ def main(argv: list[str] | None = None) -> None:
         out_cfg = args.output.resolve()
         if out_cfg.exists() and not args.overwrite:
             raise ValueError(f"Refusing to overwrite existing config: {out_cfg}")
+        # Asset paths are relative to the config file, which may move.
+        source_dir = args.config.resolve().parent
+        for key in ("data_root", "checkpoint", "conditioning_model"):
+            value = adapted_cfg.get(key)
+            if value is None or Path(value).is_absolute():
+                continue
+            asset = (source_dir / value).resolve()
+            try:
+                value = Path(os.path.relpath(asset, out_cfg.parent)).as_posix()
+            except ValueError:  # Windows: asset and output on different drives
+                value = str(asset)
+            adapted_cfg[key] = value
         out_cfg.parent.mkdir(parents=True, exist_ok=True)
         out_cfg.write_text(json.dumps(adapted_cfg, indent=2) + "\n", encoding="utf-8")
         # Validate round-trip parse on the written config.
