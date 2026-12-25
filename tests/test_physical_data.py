@@ -243,6 +243,32 @@ def test_hand_attachments_keep_source_frame_and_transform_to_native_site(tmp_pat
     np.testing.assert_allclose(changed.site_xpos[0], [0.52, 0.46, 0.56], atol=1e-8)
 
 
+@pytest.mark.parametrize(
+    ("header", "field", "expected"),
+    [
+        ("Optimal fibre length (m)", "fibre_length_m", 2.0),
+        ("fibre_length_m", "fibre_length_m", 2.0),
+        ("Fibre length, metres", "fibre_length_m", 2.0),
+        ("Optimal fibre length", "fibre_length_m", None),
+        ("Optimal fibre length (um)", "fibre_length_m", None),
+        ("Fmax (N)", "force_N", 2.0),
+        ("Fmax (kN)", "force_N", 2000.0),
+        ("Fmax (kN), mean", "force_N", 2000.0),
+        ("Fmax, mean", "force_N", None),
+    ],
+)
+def test_architecture_units_come_from_the_header_unit(
+    tmp_path, header, field, expected
+):
+    path = tmp_path / "units.csv"
+    with path.open("w", newline="", encoding="utf-8") as stream:
+        csv.writer(stream).writerows(
+            [["Muscle", "PCSA (cm2)", header], ["soleus", "5", "2"]]
+        )
+    row = data.import_architecture("charles", path)["rows"][0]
+    assert row.get(field) == expected
+
+
 def test_docx_entities_and_duplicate_members_are_rejected(tmp_path):
     path = tmp_path / "unsafe.docx"
     with ZipFile(path, "w") as archive:
