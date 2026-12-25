@@ -828,7 +828,9 @@ def inspect_config(config_path: str | Path) -> dict[str, Any]:
         "skin_mesh": predictor.skin_mesh.name,
         "retarget_source_bodies": {
             name: {"body": spec.body, "parent_body": spec.parent_body}
-            for name, spec in _mappings(config).items()
+            for name, spec in (
+                _mappings(config) if config.preset or config.body_map else {}
+            ).items()
         },
         "deformation_driver": "pose_only",
     }

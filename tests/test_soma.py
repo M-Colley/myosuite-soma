@@ -558,6 +558,29 @@ def test_root_motion_rotates_local_offset_once_and_preserves_physics(
     assert model_digest(model) == original[2]
 
 
+def test_inspect_config_lists_assets_before_any_mapping(tmp_path: Path) -> None:
+    pytest.importorskip("torch")
+    from ._fixtures import create_synthetic_release
+
+    root, checkpoint = create_synthetic_release(tmp_path)
+    config_path = tmp_path / "config.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "data_root": str(root),
+                "subject": "S1",
+                "checkpoint": str(checkpoint),
+                "device": "cpu",
+            }
+        ),
+        encoding="utf-8",
+    )
+    inventory = inspect_config(config_path)
+    assert inventory["muscle_meshes"] == ["biceps", "triceps"]
+    assert inventory["joints"][-1]["name"] == "RightForeArm"
+    assert inventory["retarget_source_bodies"] == {}
+
+
 def test_real_format_assets_generate_cache_from_synthetic_elbow(tmp_path: Path) -> None:
     pytest.importorskip("torch")
     from ._fixtures import create_elbow_model, create_synthetic_release
