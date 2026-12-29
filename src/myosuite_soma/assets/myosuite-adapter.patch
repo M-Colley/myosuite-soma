@@ -182,7 +182,7 @@
      owns_env = env is None
      supplied_policy = policy is not None
      env = make_env(config.env) if owns_env else env
-@@ -268,6 +357,7 @@ def export_rollout(
+@@ -272,6 +361,7 @@ def export_rollout(
                  "Skin/flex export is outside this minimal renderer's scope."
              )
          clip = None
@@ -190,7 +190,7 @@
          if config.motion is not None:
              from myosuite.core.trajectory_io import (
                  expand_motion_clip_to_model,
-@@ -275,12 +365,16 @@ def export_rollout(
+@@ -279,12 +369,16 @@ def export_rollout(
              )
  
              clip = expand_motion_clip_to_model(
@@ -209,8 +209,8 @@
 +            data.act[:] = 0
 +            data.ctrl[:] = 0
          if policy is None:
-             if config.checkpoint:
-                 # Strict: an unusable checkpoint raises instead of rendering random motion.
+ 
+             def policy(observation: np.ndarray) -> np.ndarray:
 @@ -306,15 +400,29 @@ def export_rollout(
              verbose=False,
          )
@@ -438,7 +438,7 @@
          frames = max(1, math.ceil(times[-1] * config.fps - 1e-9))
          visibility = {
              prim.GetName(): [
-@@ -877,32 +1103,53 @@ def _copy_skin_texture(config: RenderConfig, out: Path) -> str | None:
+@@ -874,32 +1100,53 @@ def _copy_skin_texture(config: RenderConfig, out: Path) -> str | None:
      return name
  
  
@@ -508,7 +508,7 @@
  # Warm key, cool fill and a rim light that separates the figure from the backdrop:
  # (name, offset from the subject in camera right/forward/up spans, W/m^2, colour).
  STUDIO_LIGHTS = [
-@@ -940,28 +1187,56 @@ def _muscle_colour(activation: float, paths: bool) -> tuple[float, ...]:
+@@ -937,28 +1184,56 @@ def _muscle_colour(activation: float, paths: bool) -> tuple[float, ...]:
      return tuple(r + (q - r) * a for r, q in zip(relaxed, active))
  
  
@@ -577,7 +577,7 @@
  
  
  def _circle_centre(points: Any) -> tuple[float, float]:
-@@ -1223,16 +1498,18 @@ def _add_cyclorama(
+@@ -1220,16 +1495,18 @@ def _add_cyclorama(
      bpy.context.scene.collection.objects.link(obj)
  
  
@@ -597,7 +597,7 @@
      meta = json.loads((output / "render.json").read_text())
      sport = meta.get("scene") == "sport"
      bpy.ops.wm.read_factory_settings(use_empty=True)
-@@ -1396,10 +1673,8 @@ def build_blender_scene(output: Path) -> None:
+@@ -1393,10 +1670,8 @@ def build_blender_scene(output: Path) -> None:
          elif "_tendon" in obj.name or obj.name.startswith("Muscle_"):
              obj.data.materials.clear()
              obj.data.materials.append(muscle)
@@ -610,7 +610,7 @@
              )
          elif any(name in obj.name for name in bones):
              obj.data.materials.clear()
-@@ -1424,7 +1699,7 @@ def build_blender_scene(output: Path) -> None:
+@@ -1421,7 +1696,7 @@ def build_blender_scene(output: Path) -> None:
              obj.data.materials.clear()
              obj.data.materials.append(perimeter)
      _animate_activation(output, meta, scene)
@@ -619,7 +619,7 @@
          _add_muscle_mesh(
              output, meta, scene, muscle, SPORT_MUSCLE if sport else MUSCLE_UNIFORM
          )
-@@ -1455,6 +1730,14 @@ def build_blender_scene(output: Path) -> None:
+@@ -1452,6 +1727,14 @@ def build_blender_scene(output: Path) -> None:
      ]
      view_points = []
      rotation = camera.rotation_euler.to_matrix()
@@ -634,7 +634,7 @@
      for frame in sorted({scene.frame_start, scene.frame_end // 2, scene.frame_end}):
          scene.frame_set(frame)
          view_points.extend(
-@@ -1532,6 +1815,8 @@ def build_blender_scene(output: Path) -> None:
+@@ -1529,6 +1812,8 @@ def build_blender_scene(output: Path) -> None:
      bpy.ops.wm.save_as_mainfile(
          filepath=str(output / "scene.blend"), compress=True, relative_remap=True
      )
@@ -643,7 +643,7 @@
      if meta["preview"]:
          scene.render.filepath = str(output / "preview.png")
          bpy.ops.render.render(write_still=True)
-@@ -1696,6 +1981,23 @@ def main(argv: list[str] | None = None) -> None:
+@@ -1693,6 +1978,23 @@ def main(argv: list[str] | None = None) -> None:
          help="Env in whose rest pose the muscle meshes are modelled (default: "
          f"{MUSCLE_MESH_ENV} for the atlas, the rendered env for a .glb).",
      )
@@ -667,7 +667,7 @@
      parser.add_argument("--samples", type=int, default=64, help="Cycles samples.")
      parser.add_argument("--export-only", action="store_true")
      args = parser.parse_args(argv)
-@@ -1732,6 +2034,10 @@ def main(argv: list[str] | None = None) -> None:
+@@ -1729,6 +2031,10 @@ def main(argv: list[str] | None = None) -> None:
              skin_inflate=args.skin_inflate,
              muscle_mesh=args.muscle_mesh,
              muscle_mesh_env=args.muscle_mesh_env,

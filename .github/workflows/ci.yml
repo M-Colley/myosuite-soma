@@ -52,7 +52,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: MyoHub/myosuite
-          ref: 9e80ef3d688d36d9607dc265bb7c16c39c0ff66d
+          ref: bb27f80848d117f7b0f94e7b4adfc93fa721a02f # v3.2.0
           path: myosuite-source
       - uses: astral-sh/setup-uv@v10.4.2
       - run: uv python install 3.13

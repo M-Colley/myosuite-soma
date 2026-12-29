@@ -1,9 +1,9 @@
 {
   "source": "MyoHub/myosuite",
-  "commit": "9e80ef3d688d36d9607dc265bb7c16c39c0ff66d",
+  "commit": "bb27f80848d117f7b0f94e7b4adfc93fa721a02f",
   "license": "Apache-2.0",
   "files": {
-    "myosuite/viz/blender_render.py": "9fd0d02b4f626e2ed37d607e9493a2f9d8d8a50f8202be08455d7c23a8bf0911",
+    "myosuite/viz/blender_render.py": "f2407efe93b12fe69a028312d2f666a1db4e7253f383b52e3e15c5cfa9b308ca",
     "myosuite/core/trajectory_io.py": "48e9316891cda00de6a04dced8fec78a7505240d251e7d64aece0ddc04f62ba2",
     "myosuite/utils/video_io.py": "7a9865ac389ae56d68609707419b8fe39c9c4d734d68fb8f73881720716660fd"
   }
