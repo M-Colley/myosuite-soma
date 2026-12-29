@@ -24,7 +24,7 @@ classifiers = [
 
 [project.optional-dependencies]
 inference = ["torch>=2.15"]
-myosuite = ["myosuite>=3.1.0"]
+myosuite = ["myosuite>=3.2.0"]
 render = ["mujoco[usd]>=3.16", "imageio[ffmpeg]>=2.38", "Pillow>=13.0"]
 data = ["ezc3d>=1.7.3"]
 benchmark = ["psutil>=7.2"]

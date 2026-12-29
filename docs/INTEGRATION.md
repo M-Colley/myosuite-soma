@@ -11,8 +11,8 @@ MyoSuite, and the adapter does not register environments or modify native dynami
 
 ## Install into a supported source checkout
 
-The adapter targets MyoSuite `dev` commit
-`9e80ef3d688d36d9607dc265bb7c16c39c0ff66d`. Use a clean, editable checkout of
+The adapter targets MyoSuite 3.2.0, commit
+`bb27f80848d117f7b0f94e7b4adfc93fa721a02f`. Use a clean, editable checkout of
 that version and the backend's `inference`, `myosuite` and `render` extras.
 
 ```shell
